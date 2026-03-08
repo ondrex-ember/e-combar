@@ -18,6 +18,9 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
   const [allEshops, setAllEshops] = useState<any[]>([])
   const [trackedShopsData, setTrackedShopsData] = useState<any[]>([])
   const [selectedNewTrack, setSelectedNewTrack] = useState('')
+  // --- NOVÉ VIP STAVY ---
+  const [vipUrl, setVipUrl] = useState('')
+  const [isScraping, setIsScraping] = useState(false)
 
   const loadDashboardData = async (currentUser?: any) => {
     setLoading(true)
@@ -94,6 +97,40 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
       setSelectedNewTrack('')
       await loadDashboardData() // Blesková aktualizace na pozadí!
     }
+  }
+  // --- VIP BLESKOVÝ GOLEM ---
+  const handleVipScrape = async () => {
+    if (!vipUrl || !user || !profile) return
+    setIsScraping(true)
+    
+    try {
+      // 1. Pošleme URL do našeho nového Vercel motoru
+      const res = await fetch('/api/vip-scrape', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: vipUrl, userId: user.id })
+      })
+      
+      const data = await res.json()
+
+      if (!res.ok) {
+        alert(`Chyba: ${data.error}`)
+        setIsScraping(false)
+        return
+      }
+
+      // 2. Přidáme nový VIP eshop do sledovaných (stejně jako u handleAddTracked)
+      const newTrackedArray = [...(profile.tracked_eshops || []), data.newEshopId]
+      const { error } = await supabase.from('profiles').update({ tracked_eshops: newTrackedArray }).eq('id', user.id)
+
+      if (!error) {
+        setVipUrl('') // Vyčistíme políčko
+        await loadDashboardData() // Bleskově aktualizujeme UI
+      }
+    } catch (err) {
+      alert("Došlo k chybě při komunikaci se serverem.")
+    }
+    setIsScraping(false)
   }
 
   // ZDE JE OPRAVA: Místo reloadu jen zavoláme loadDashboardData()
@@ -192,6 +229,30 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
                     </button>
                   </div>
                 </div>
+                {/* --- NOVÝ VIP BLOK --- */}
+                <div className="mb-6 pt-6 border-t border-slate-200 dark:border-slate-800">
+                  <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">
+                    Nebo vložte URL cizího e-shopu z Trustpilotu (VIP Blesková analýza ⚡)
+                  </label>
+                  <div className="flex gap-2 w-full max-w-2xl">
+                    <input 
+                      type="url"
+                      placeholder="např. https://www.trustpilot.com/review/alza.cz"
+                      value={vipUrl}
+                      onChange={(e) => setVipUrl(e.target.value)}
+                      className="flex-1 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                      disabled={isScraping}
+                    />
+                    <button 
+                      onClick={handleVipScrape} 
+                      disabled={isScraping || !vipUrl}
+                      className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-800 disabled:opacity-50 text-white px-6 py-2 rounded-lg font-bold shadow-md transition-all flex items-center gap-2 whitespace-nowrap"
+                    >
+                      {isScraping ? '⚙️ Analyzuji...' : '⚡ Bleskově analyzovat'}
+                    </button>
+                  </div>
+                </div>
+                {/* --- KONEC VIP BLOKU --- */}
 
                 {trackedShopsData.length > 0 ? (
                   <div className="grid gap-4 mt-8">
