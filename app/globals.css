@@ -1,0 +1,37 @@
+@import "tailwindcss";
+
+@variant dark (&:where(.dark, .dark *));
+
+/* 
+  Tailwind v4: darkMode je class-based, řízeno přes JS přidáním třídy .dark na <html>
+  CSS variables definujeme přímo, bez @theme wrapperu pro barvy
+*/
+
+:root {
+  --bg-primary: #ffffff;
+  --text-primary: #0f172a;
+  --bg-card: #ffffff;
+  --border-card: #f1f5f9;
+}
+
+/* Třída .dark vynutí tmavé barvy — musí být aplikována na <html> element přes JS/ThemeProvider */
+.dark {
+  --bg-primary: #020617;
+  --text-primary: #f1f5f9;
+  --bg-card: #0f172a;
+  --border-card: #1e293b;
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  html.dark {
+    color-scheme: dark;
+  }
+  body {
+    background-color: var(--bg-primary);
+    color: var(--text-primary);
+    transition: background-color 0.3s ease, color 0.3s ease;
+  }
+}

@@ -1,0 +1,560 @@
+'use client'
+import { useState, useEffect } from 'react'
+import { supabase } from '@/lib/supabase'
+
+export default function AdminPage() {
+  const [eshops, setEshops] = useState<any[]>([])
+  const [selectedEshop, setSelectedEshop] = useState('')
+  const [newEshopName, setNewEshopName] = useState('')
+  
+  const [aggregators, setAggregators] = useState<any[]>([])
+  const [selectedAggregator, setSelectedAggregator] = useState('')
+  const [newAggregatorName, setNewAggregatorName] = useState('')
+
+  const [sourceUrl, setSourceUrl] = useState('')
+  const [rawText, setRawText] = useState('') 
+  const [jsonInput, setJsonInput] = useState('')
+  const [status, setStatus] = useState('')
+
+  const [editingEshop, setEditingEshop] = useState<any>(null)
+  const [isDark, setIsDark] = useState(true)
+
+  useEffect(() => {
+    const saved = localStorage.getItem('admin-theme')
+    setIsDark(saved !== 'light')
+  }, [])
+
+  const toggleTheme = () => {
+    setIsDark(prev => {
+      const next = !prev
+      localStorage.setItem('admin-theme', next ? 'dark' : 'light')
+      return next
+    })
+  }
+  
+  const fetchData = async () => {
+    const { data: eData } = await supabase.from('eshops').select('*').order('name')
+    setEshops(eData || [])
+    const { data: aData } = await supabase.from('aggregators').select('*').order('name')
+    setAggregators(aData || [])
+  }
+
+  useEffect(() => { fetchData() }, [])
+
+  // --- E-SHOPY A AGREGÁTORY ---
+  const handleAddEshop = async () => {
+    if (!newEshopName) return
+    const slug = newEshopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '')
+    const { data, error } = await supabase.from('eshops').insert({ name: newEshopName, slug }).select()
+    if (!error) { setNewEshopName(''); await fetchData(); if (data) setSelectedEshop(data[0].id.toString()) }
+  }
+
+  const handleDeleteEshop = async (id: number, name: string) => {
+    if (!confirm(`⚠️ Opravdu chceš smazat e-shop ${name} a VŠECHNA jeho hodnocení?`)) return
+    setStatus('Mažu e-shop...')
+    await supabase.from('evaluations').delete().eq('eshop_id', id)
+    await supabase.from('eshops').delete().eq('id', id)
+    setStatus(`🗑️ E-shop ${name} smazán.`); setSelectedEshop(''); fetchData();
+  }
+
+  const handleAddAggregator = async () => {
+    if (!newAggregatorName) return
+    const { data, error } = await supabase.from('aggregators').insert({ name: newAggregatorName }).select()
+    if (!error) { setNewAggregatorName(''); await fetchData(); if (data) setSelectedAggregator(data[0].name) }
+  }
+
+  const handleDeleteAggregator = async (id: number, name: string) => {
+    if (!confirm(`🗑️ Opravdu smazat zdroj ${name}?`)) return
+    await supabase.from('aggregators').delete().eq('id', id)
+    setSelectedAggregator(''); fetchData();
+  }
+
+  // --- NUKLEÁRNÍ RESET ---
+  const handleHardReset = async () => {
+    if (!confirm("🚨 VAROVÁNÍ: Smažou se všechny E-SHOPY a RECENZE. Agregátory (zdroje dat) ZŮSTANOU ZACHOVÁNY. Pokračovat?")) return;
+    const heslo = prompt("Pro potvrzení formátování napiš slovo: RESET");
+    if (heslo !== "RESET") { setStatus("❌ Reset zrušen."); return; }
+
+    setStatus('☢️ Provádím čistku e-shopů a recenzí...');
+    const { error } = await supabase.rpc('hard_reset_db');
+    
+    if (error) {
+      setStatus(`❌ Chyba při resetu: ${error.message}`);
+    } else {
+      setStatus("✨ Databáze je čistá! E-shopy a recenze zmizely, ID začínají od 1. Agregátory zůstaly.");
+      setSelectedEshop(''); setJsonInput(''); setSourceUrl(''); setRawText('');
+      fetchData(); 
+    }
+  }
+
+  // --- CHYTRÝ KONVERTOR (JASOŇ v3.0) ---
+  const handleAutoConvert = () => {
+    try {
+      if (!rawText) throw new Error("Vlož nejprve zkopírovaný text!");
+      if (!selectedAggregator) throw new Error("Vyber nejprve Zdroj dat nahoře!");
+      
+      const sourceName = selectedAggregator.toLowerCase();
+      const finalReviews: any[] = [];
+
+      // 1. HEUREKA
+      if (sourceName.includes('heureka')) {
+        let cleanText = rawText.replace(/Zobrazit další recenze[\s\S]*/i, '');
+        const blocks = cleanText.split(/Ověřený zákazník|Registrovaný uživatel/i);
+        if (blocks.length > 0) blocks.shift();
+
+        blocks.forEach(block => {
+          const lines = block.split('\n').map(l => l.trim()).filter(l => l !== '');
+          let rating = 3.0; 
+          let isRatingSet = false;
+          let inReaction = false;
+          let contentStarted = false; 
+          const validTextLines: string[] = [];
+
+          lines.forEach(line => {
+            const lower = line.toLowerCase();
+            if (lower.startsWith('reakce obchodu')) inReaction = true;
+            if (inReaction) return;
+
+            const pctMatch = line.match(/^(\d{1,3})\s*%$/);
+            if (pctMatch) {
+              rating = Math.max(0.5, parseInt(pctMatch[1]) / 20);
+              isRatingSet = true;
+              contentStarted = true; 
+              return; 
+            }
+
+            if (lower.startsWith('přidáno') || line.match(/^\d{1,2}\.\s*\d{1,2}\./)) {
+              contentStarted = true; 
+              return;
+            }
+
+            if (lower.includes('doporučuje obchod') || lower.startsWith('zboží dorazilo')) return; 
+            if (!contentStarted) return;
+            if (line.length > 1 && lower !== 'nic' && lower !== 'nevím' && lower !== 'žádná.') {
+              validTextLines.push(line);
+            }
+          });
+
+          if (validTextLines.length > 0) {
+            if (!isRatingSet) {
+               const txtLower = validTextLines.join(' ').toLowerCase();
+               if (txtLower.match(/nedoporučuji|zklamání|příšern|špatn|nikdy|odpad|reklamace|vadn|rozbit|zbytečn|horší|hrůz/)) rating = 1.0;
+               else if (txtLower.match(/doporučuji|spokojen|pochvala|skvěl|super|rychl|dík|výborn/)) rating = 5.0;
+            }
+            if (rating >= 3.5) finalReviews.push({ rating, pros: validTextLines, cons: [] });
+            else finalReviews.push({ rating, pros: [], cons: validTextLines });
+          }
+        });
+      }
+      
+      // 2. TRUSTED SHOPS
+      else if (sourceName.includes('trusted')) {
+        const blocks = rawText.split(/Community member|Člen komunity/i);
+        
+        blocks.forEach(block => {
+          const reviewOnly = block.split(/Odpověď od|Reply from/i)[0];
+          if (!reviewOnly.trim() || reviewOnly.length < 20) return;
+          
+          let cleanText = reviewOnly.split(/Helpful|Report|Show more|Užitečné|Nahlásit/i)[0].trim();
+          cleanText = cleanText.replace(/Verified|Ověřeno/i, '').trim();
+          cleanText = cleanText.replace(/^(\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|před\s+\d+\s+(dny|hodinami|minutami))\s*/i, '').trim();
+          
+          if (cleanText.length < 5) return;
+          
+          let rating = 5.0;
+          const txtLower = cleanText.toLowerCase();
+          
+          if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit/)) {
+             rating = 2.0;
+          }
+
+          const finalSnippet = cleanText.replace(/^\n+/, '').substring(0, 100).trim() + (cleanText.length > 100 ? '...' : '');
+          
+          if (rating >= 4.0) {
+            finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
+          } else {
+            finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
+          }
+        });
+      }
+
+      // 3. TRUSTPILOT
+      else if (sourceName.includes('trustpilot')) {
+        const blocks = rawText.split(/Date of experience:/i);
+        blocks.slice(0, -1).forEach((block) => {
+          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 5);
+          if (lines.length > 0) {
+            const snippet = lines[lines.length - 1];
+            finalReviews.push({ rating: 4.0, pros: [snippet.substring(0, 80)], cons: [] });
+          }
+        });
+      }
+
+      else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
+         throw new Error("Parser pro Zboží.cz čeká na kalibraci. Vložte ukázkový text do promptu!");
+      }
+
+      // 4. GOOGLE MAPS
+      else if (sourceName.includes('google') || sourceName.includes('maps')) {
+        if (rawText.includes('Review from Google')) {
+          const segments = rawText.split('Review from Google');
+          
+          segments.forEach((seg, index) => {
+            if (index === 0) return;
+            
+            const lines = seg.split('\n').map(l => l.trim()).filter(l => l !== '');
+            const ratingMatch = seg.match(/(\d)\/5/);
+            let rating = ratingMatch ? parseFloat(ratingMatch[1]) : 3.0;
+            
+            let textStartIndex = lines.findIndex(l => l.includes('ago') || l.includes('před') || l.includes('years') || l.includes('month'));
+            let reviewText = lines.slice(textStartIndex + 1).join(' ').replace(/…More|…Více/gi, '').trim();
+            
+            if (reviewText.length > 5) {
+              const finalSnippet = reviewText.substring(0, 100).trim() + (reviewText.length > 100 ? '...' : '');
+              if (rating >= 3.5) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
+              else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
+            }
+          });
+        } 
+        else if (rawText.includes('\uE5D4')) {
+          // Google Maps private-use emoji: star filled \uE5D4, star empty \uE8DC
+          const STAR_FULL = '\uE5D4'
+          const STAR_EMPTY = '\uE8DC'
+          const LIKE1 = '\uE838'
+          const LIKE2 = '\uE80D'
+          const blocks = rawText.split(STAR_FULL);
+          blocks.slice(1).forEach(block => {
+            let part1 = block.split(new RegExp('L\u00edbl\u00ed se mi|' + LIKE1 + '|' + LIKE2, 'i'))[0];
+            let cleanText = part1
+              .split('').filter(ch => ch !== STAR_FULL && ch !== STAR_EMPTY).join('')
+              .replace(/\u2026\s*V\u00edce/gi, '')
+              .trim();
+            cleanText = cleanText.replace(/^p\u0159ed\s+(\d+\s+)?\S+/i, '').trim();
+            
+            if (cleanText.length < 5) return;
+
+            let rating = 4.0; 
+            const txtLower = cleanText.toLowerCase();
+            if (txtLower.match(/nepříjemn|arogant|zhoršil|nedoporuč|špatn|hrůz|neochot|nikdy|ležérní|pomluv/)) rating = 1.0;
+            else if (txtLower.match(/skvěl|výborn|perfektn|ochotn|příjemn|poradili|pomohli|chvál|super/)) rating = 5.0;
+
+            const finalSnippet = cleanText.substring(0, 100).trim() + (cleanText.length > 100 ? '...' : '');
+            if (rating >= 3.5) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
+            else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
+          });
+        }
+        else {
+          throw new Error("Tento formát Google recenzí Jasoň nepoznává. Zkus zkopírovat větší kus stránky.");
+        }
+      }
+      else if (sourceName.includes('firmy') || sourceName.includes('mapy')) {
+         throw new Error("Parser pro Firmy.cz čeká na kalibraci. Vložte ukázkový text do promptu!");
+      }
+      else if (sourceName.includes('alza')) {
+         throw new Error("Parser pro Alzu čeká na kalibraci. Vložte ukázkový text do promptu!");
+      }
+      else {
+        throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser. Zkontrolujte název zdroje.`);
+      }
+
+      if (finalReviews.length === 0) throw new Error("Nepodařilo se najít žádné recenze. Zkontroluj text.");
+      
+      setJsonInput(JSON.stringify({ reviews: finalReviews }, null, 2));
+      setRawText(''); 
+      setStatus(`✨ Nalezeno ${finalReviews.length} čistých recenzí!`);
+    } catch (err: any) {
+      setStatus(`❌ ${err.message}`);
+    }
+  }
+
+  // --- ZPRACOVÁNÍ A ULOŽENÍ ---
+  const handleProcess = async () => {
+    try {
+      if (!selectedEshop) throw new Error("Vyber e-shop!")
+      if (!selectedAggregator) throw new Error("Vyber zdroj dat!")
+      if (!jsonInput) throw new Error("Vlož JSON data!")
+      if (!sourceUrl || !sourceUrl.startsWith('http')) {
+        throw new Error("⚠️ URL zdroje je povinná! Bez odkazu na původní data nemůže být měření označeno jako 'Trusted'.");
+      }
+      setStatus('Zpracovávám...')
+      
+      let dataObj;
+      try { dataObj = JSON.parse(jsonInput) } catch (e) { throw new Error("Data nejsou platný JSON.") }
+      
+      const reviews = dataObj.data?.reviews || dataObj.value || dataObj.reviews || dataObj.data?.productDetail?.reviews?.regular;
+
+      if (!reviews || !Array.isArray(reviews)) {
+        throw new Error(`⚠️ Formát '${selectedAggregator}' není známý. Vývojář musí přidat překlad!`)
+      }
+
+      const totalStars = reviews.reduce((sum: any, rev: any) => sum + (rev.rating || 0), 0)
+      const aiScore = ((totalStars / reviews.length) * 2).toFixed(1)
+
+      const prosCounter: any = {}; const consCounter: any = {};
+      reviews.forEach((rev: any) => {
+        const plusy = rev.positives || rev.pros || [];
+        const minusy = rev.negatives || rev.cons || [];
+        plusy.forEach((p: string) => { prosCounter[p] = (prosCounter[p] || 0) + 1 })
+        minusy.forEach((c: string) => { consCounter[c] = (consCounter[c] || 0) + 1 })
+      });
+
+      const topPros = Object.entries(prosCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
+      const topCons = Object.entries(consCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
+
+      const { error } = await supabase.from('evaluations').insert({
+        eshop_id: parseInt(selectedEshop),
+        score: parseFloat(aiScore),
+        top_pros: topPros.length > 0 ? topPros : ['Spokojenost'],
+        top_cons: topCons.length > 0 ? topCons : ['Bez negativ'],
+        source_name: selectedAggregator,
+        source_url: sourceUrl,
+        reviews_count: reviews.length 
+      })
+
+      if (error) throw error
+      setStatus(`✅ Uloženo pod zdrojem: ${selectedAggregator}`)
+      setJsonInput('')
+      setSourceUrl('') 
+    } catch (err: any) {
+      setStatus(`❌ ${err.message}`)
+    }
+  }
+
+  const handleUpdateEshop = async () => {
+    if (!editingEshop) return
+    const { error } = await supabase.from('eshops').update({
+      name: editingEshop.name,
+      homepage_url: editingEshop.homepage_url,
+      logo_url: editingEshop.logo_url,
+      is_public: editingEshop.is_public // 👈 ZDE JE PŘIDANÁ VLAJKA
+    }).eq('id', editingEshop.id)
+
+    if (!error) {
+      setEditingEshop(null)
+      fetchData()
+      setStatus("✅ E-shop upraven.")
+    }
+  }
+
+  // Shared input class for light/dark
+  const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
+    isDark
+      ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600'
+      : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
+  }`
+
+  const dk = isDark
+
+  return (
+    <div className={`min-h-screen transition-colors duration-300 ${dk ? 'bg-slate-950' : 'bg-slate-100'}`}>
+    <div className={`max-w-4xl mx-auto p-8 font-sans ${dk ? 'text-slate-200' : 'text-slate-800'}`}>
+
+      {/* HEADER s togglem */}
+      <div className="flex items-center justify-between mb-8">
+        <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.2</h1>
+        <button
+          onClick={toggleTheme}
+          className={`flex items-center gap-2 px-4 py-2 rounded-full font-bold text-sm border transition-all ${
+            dk
+              ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
+              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 shadow-sm'
+          }`}
+        >
+          {dk ? '☀️ Light mode' : '🌙 Dark mode'}
+        </button>
+      </div>
+      
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8">
+
+        {/* SEKCE 1: SPRÁVA E-SHOPŮ */}
+        <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+          <h2 className={`font-bold text-lg mb-4 font-serif italic ${dk ? 'text-blue-400' : 'text-blue-600'}`}>Katalog subjektů</h2>
+          
+          <div className={`p-4 rounded-lg mb-6 border ${dk ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+            <h3 className={`text-xs font-black uppercase mb-3 ${dk ? 'text-slate-500' : 'text-slate-400'}`}>
+              {editingEshop ? '📝 Úprava záznamu' : '➕ Nový subjekt'}
+            </h3>
+            <div className="space-y-3">
+              <input
+                type="text"
+                placeholder="Název e-shopu"
+                className={inputCls}
+                value={editingEshop ? editingEshop.name : newEshopName}
+                onChange={e => editingEshop ? setEditingEshop({...editingEshop, name: e.target.value}) : setNewEshopName(e.target.value)}
+              />
+              <input
+                type="text"
+                placeholder="URL domovské stránky (https://...)"
+                className={inputCls}
+                value={editingEshop?.homepage_url || ''}
+                onChange={e => setEditingEshop({...editingEshop, homepage_url: e.target.value})}
+              />
+              <input
+                type="text"
+                placeholder="URL Loga (čtverec ideálně)"
+                className={inputCls}
+                value={editingEshop?.logo_url || ''}
+                onChange={e => setEditingEshop({...editingEshop, logo_url: e.target.value})}
+              />
+              {/* NOVÝ PŘEPÍNAČ VIDITELNOSTI */}
+              {editingEshop && (
+                <label className={`flex items-center gap-2 mt-2 text-sm font-bold ${dk ? 'text-slate-300' : 'text-slate-700'}`}>
+                  <input
+                    type="checkbox"
+                    checked={editingEshop.is_public !== false} // Defaultně true
+                    onChange={e => setEditingEshop({...editingEshop, is_public: e.target.checked})}
+                    className="w-4 h-4 text-emerald-600 rounded bg-slate-900 border-slate-700 focus:ring-emerald-500"
+                  />
+                  👁️ Veřejný subjekt (Zobrazit na hlavní stránce Barometru)
+                </label>
+              )}
+              
+              <div className="flex gap-2 pt-2">
+                {editingEshop ? (
+                  <>
+                    <button onClick={handleUpdateEshop} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded font-bold text-sm flex-1 transition-colors">Uložit změny</button>
+                    <button onClick={() => setEditingEshop(null)} className="bg-slate-400 hover:bg-slate-500 text-white px-4 py-2 rounded font-bold text-sm transition-colors">Zrušit</button>
+                  </>
+                ) : (
+                  <button onClick={handleAddEshop} className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded font-bold text-sm w-full transition-colors">Vytvořit nový</button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <div className={`max-h-60 overflow-y-auto border rounded p-2 text-sm ${dk ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'}`}>
+            {eshops.map(e => (
+              <div key={e.id} className={`flex justify-between items-center p-2 border-b last:border-0 group transition-colors ${dk ? 'hover:bg-slate-700 border-slate-700' : 'hover:bg-slate-100 border-slate-100'}`}>
+                <div className="flex items-center gap-3">
+                  {e.logo_url && <img src={e.logo_url} alt="" className={`w-6 h-6 rounded border object-contain ${dk ? 'border-slate-600 bg-slate-700' : 'border-slate-200 bg-white'}`} />}
+                  <div className="flex flex-col">
+                  <span className={`font-medium ${dk ? 'text-slate-300' : 'text-slate-700'}`}>{e.name}</span>
+                  <span className={`text-[10px] font-black uppercase tracking-widest ${e.is_public !== false ? 'text-emerald-500' : 'text-rose-500'}`}>
+                  {e.is_public !== false ? '👁️ Public' : '🔒 Private'}
+                  </span>
+                </div>
+                </div>
+                <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
+                  <button onClick={() => setEditingEshop(e)} className={`font-bold px-2 py-1 ${dk ? 'text-blue-400 hover:text-blue-300' : 'text-blue-500 hover:text-blue-700'}`}>Upravit</button>
+                  <button onClick={() => handleDeleteEshop(e.id, e.name)} className={`font-bold px-2 py-1 ${dk ? 'text-red-500 hover:text-red-400' : 'text-red-400 hover:text-red-600'}`}>Smazat</button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        {/* SEKCE 2: AGREGÁTORY */}
+        <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+          <h2 className={`font-bold text-lg mb-4 ${dk ? 'text-purple-400' : 'text-purple-600'}`}>Zdroje (Agregátory)</h2>
+          <div className="flex gap-2 mb-4">
+            <input
+              type="text"
+              placeholder="Nový zdroj..."
+              className={inputCls}
+              value={newAggregatorName}
+              onChange={e => setNewAggregatorName(e.target.value)}
+            />
+            <button onClick={handleAddAggregator} className="bg-purple-600 hover:bg-purple-700 text-white px-4 rounded font-bold transition-colors">+</button>
+          </div>
+          <div className={`max-h-40 overflow-y-auto border rounded p-2 text-sm ${dk ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'}`}>
+            {aggregators.map(a => (
+              <div key={a.id} className={`flex justify-between items-center p-2 border-b last:border-0 transition-colors ${dk ? 'hover:bg-slate-700 border-slate-700' : 'hover:bg-slate-100 border-slate-100'}`}>
+                <span className={`font-medium ${dk ? 'text-slate-300' : 'text-slate-700'}`}>{a.name}</span>
+                <button onClick={() => handleDeleteAggregator(a.id, a.name)} className={`font-bold px-2 py-1 rounded transition-colors ${dk ? 'text-red-400 hover:text-red-300 hover:bg-red-900/20' : 'text-red-500 hover:text-red-700 hover:bg-red-50'}`}>Smazat</button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </div>
+
+      {/* SEKCE 3: HACKER MODE */}
+      <div className={`text-white p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-950 border-slate-800' : 'bg-slate-800 border-slate-700'}`}>
+        <h2 className="font-bold text-xl mb-6 text-emerald-400">🤖 AI Barometr - Kormidlo</h2>
+        
+        <div className="grid grid-cols-2 gap-6 mb-6">
+          <div>
+            <label className="block text-sm font-bold mb-2 text-slate-300">Cílový E-shop:</label>
+            <select
+              className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
+              value={selectedEshop}
+              onChange={e => setSelectedEshop(e.target.value)}
+            >
+              <option value="">-- Vyber --</option>
+              {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            </select>
+          </div>
+          <div>
+            <label className="block text-sm font-bold mb-2 text-slate-300">Zdroj dat:</label>
+            <select
+              className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
+              value={selectedAggregator}
+              onChange={e => setSelectedAggregator(e.target.value)}
+            >
+              <option value="">-- Vyber --</option>
+              {aggregators.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            </select>
+          </div>
+        </div>
+
+        <div className="mb-6">
+          <label className="block text-sm font-bold mb-2 text-slate-300">URL adresa zdroje (odkaz na recenze):</label>
+          <input
+            className={`w-full p-3 rounded border text-emerald-200 focus:border-emerald-400 focus:outline-none ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
+            type="url"
+            placeholder="https://obchody.heureka.cz/..."
+            value={sourceUrl}
+            onChange={e => setSourceUrl(e.target.value)}
+          />
+        </div>
+
+        <div className="mb-6 p-4 border border-emerald-500/30 rounded-lg bg-slate-900/80">
+          <label className="block text-sm font-bold mb-2 text-emerald-300 flex justify-between">
+            <span>1. Nástroj: Syrový text zkopírovaný z webu</span>
+          </label>
+          <textarea
+            className={`w-full p-3 rounded border text-slate-300 h-24 text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`}
+            placeholder="Zde vlož zkopírovaný text recenzí..."
+            value={rawText}
+            onChange={e => setRawText(e.target.value)}
+          />
+          <button onClick={handleAutoConvert} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded font-bold w-full transition-colors">
+            ✨ Magicky převést na čistý JSON
+          </button>
+        </div>
+
+        <label className="block text-sm font-bold mb-2 text-slate-300">2. Výsledný JSON (připraveno k uložení):</label>
+        <textarea
+          className={`w-full p-4 rounded border text-emerald-200 h-48 font-mono text-xs mb-6 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`}
+          value={jsonInput}
+          onChange={e => setJsonInput(e.target.value)}
+        />
+
+        <button onClick={handleProcess} className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-4 rounded-lg font-black text-lg w-full transition-colors shadow-lg">
+          Uložit skóre do Barometru
+        </button>
+        
+        {status && (
+          <div className={`mt-6 p-4 rounded text-center font-bold border ${
+            status.includes('❌') || status.includes('⚠️')
+              ? 'bg-red-900/50 text-red-300 border-red-700'
+              : 'bg-emerald-900/50 text-emerald-300 border-emerald-700'
+          }`}>
+            {status}
+          </div>
+        )}
+      </div>
+
+      {/* DANGER ZONE */}
+      <div className={`mt-12 p-6 border-2 rounded-xl flex justify-between items-center ${dk ? 'border-red-900 bg-red-950/30' : 'border-red-200 bg-red-50'}`}>
+        <div>
+          <h3 className={`font-black text-lg ${dk ? 'text-red-400' : 'text-red-800'}`}>⚠️ Nebezpečná zóna (Hard Reset)</h3>
+          <p className={`text-sm mt-1 ${dk ? 'text-red-500' : 'text-red-600'}`}>Kompletně promaže všechny e-shopy a hodnocení (ID od nuly). Nastavení agregátorů zůstane zachováno.</p>
+        </div>
+        <button onClick={handleHardReset} className="bg-red-600 hover:bg-red-700 text-white px-6 py-3 rounded-lg font-black shadow-lg transition-colors flex items-center gap-2 whitespace-nowrap ml-4">
+          ☢️ Vyčistit databázi
+        </button>
+      </div>
+    </div>
+    </div>
+  )
+}
