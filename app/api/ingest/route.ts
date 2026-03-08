@@ -1,18 +1,29 @@
 import { NextResponse } from 'next/server'
 import { supabase } from '@/lib/supabase'
 
-const API_KEY = "MojeTajneHeslo123" //
+// 1. NAČTENÍ KLÍČE (Z Environment Variables ve Vercelu)
+const API_KEY = process.env.API_KEY 
 
-// --- 1. VÝDEJ ÚKOLŮ (Pro Golema) ---
-export async function GET(req: Request) {
-  const { searchParams } = new URL(req.url)
+// --- 1. VÝDEJ ÚKOLŮ (Metoda GET) ---
+export async function GET(request: Request) {
+  const { searchParams } = new URL(request.url)
   const key = searchParams.get('apiKey')
   const aggregator = searchParams.get('aggregator')
 
-  if (key !== API_KEY) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
-  if (!aggregator) return NextResponse.json({ error: 'Missing aggregator' }, { status: 400 })
+  // DIAGNOSTIKA do logů Vercelu
+  console.log("--- GET REQUEST ---")
+  console.log("Poslaný klíč:", key)
+  console.log("Klíč v systému:", API_KEY ? "JE NASTAVEN" : "CHYBÍ V NASTAVENÍ!")
 
-  // Najdeme všechny aktivní zdroje pro daný agregátor (např. "Trustpilot")
+  if (key !== API_KEY) {
+    return NextResponse.json({ error: "Unauthorized", detail: "Klíče se neshodují" }, { status: 401 })
+  }
+  
+  if (!aggregator) {
+    return NextResponse.json({ error: 'Missing aggregator' }, { status: 400 })
+  }
+
+  // Najdeme aktivní zdroje v Supabase
   const { data, error } = await supabase
     .from('data_sources')
     .select('eshop_id, source_url')
@@ -20,18 +31,22 @@ export async function GET(req: Request) {
     .eq('is_active', true)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
-  return NextResponse.json(data)
+  return NextResponse.json(data || [])
 }
 
-// --- 2. PŘÍJEM DAT (Vaše původní logika) ---
+// --- 2. PŘÍJEM DAT (Metoda POST) ---
 export async function POST(req: Request) {
   try {
     const body = await req.json()
-    const { eshopId, aggregator, url, reviews, apiKey } = body //
+    const { eshopId, aggregator, url, reviews, apiKey } = body 
 
-    if (apiKey !== API_KEY) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    // Kontrola klíče v POST
+    if (apiKey !== API_KEY) {
+      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    }
+
     if (!reviews || !Array.isArray(reviews) || reviews.length === 0) {
-      throw new Error("Nebyla přijata žádná data s recenzemi.") //
+      return NextResponse.json({ error: "Nebyla přijata žádná data s recenzemi." }, { status: 400 })
     }
 
     // Matematické zpracování sentimentu
@@ -47,6 +62,7 @@ export async function POST(req: Request) {
     const topPros = Object.entries(prosCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
     const topCons = Object.entries(consCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
 
+    // Uložení do Supabase
     const { error } = await supabase.from('evaluations').insert({
       eshop_id: parseInt(eshopId),
       score: parseFloat(aiScore),
