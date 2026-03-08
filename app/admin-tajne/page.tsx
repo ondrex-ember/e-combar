@@ -11,6 +11,12 @@ export default function AdminPage() {
   const [selectedAggregator, setSelectedAggregator] = useState('')
   const [newAggregatorName, setNewAggregatorName] = useState('')
 
+  // --- NOVÉ STAVY PRO DATOVODY ---
+  const [dataSources, setDataSources] = useState<any[]>([])
+  const [dsEshopId, setDsEshopId] = useState('')
+  const [dsAggregator, setDsAggregator] = useState('')
+  const [dsUrl, setDsUrl] = useState('')
+
   const [sourceUrl, setSourceUrl] = useState('')
   const [rawText, setRawText] = useState('') 
   const [jsonInput, setJsonInput] = useState('')
@@ -37,6 +43,9 @@ export default function AdminPage() {
     setEshops(eData || [])
     const { data: aData } = await supabase.from('aggregators').select('*').order('name')
     setAggregators(aData || [])
+    // Načtení datovodů
+    const { data: dsData } = await supabase.from('data_sources').select('*').order('id', { ascending: false })
+    setDataSources(dsData || [])
   }
 
   useEffect(() => { fetchData() }, [])
@@ -53,8 +62,25 @@ export default function AdminPage() {
     if (!confirm(`⚠️ Opravdu chceš smazat e-shop ${name} a VŠECHNA jeho hodnocení?`)) return
     setStatus('Mažu e-shop...')
     await supabase.from('evaluations').delete().eq('eshop_id', id)
+    await supabase.from('data_sources').delete().eq('eshop_id', id)
     await supabase.from('eshops').delete().eq('id', id)
     setStatus(`🗑️ E-shop ${name} smazán.`); setSelectedEshop(''); fetchData();
+  }
+
+  const handleUpdateEshop = async () => {
+    if (!editingEshop) return
+    const { error } = await supabase.from('eshops').update({
+      name: editingEshop.name,
+      homepage_url: editingEshop.homepage_url,
+      logo_url: editingEshop.logo_url,
+      is_public: editingEshop.is_public
+    }).eq('id', editingEshop.id)
+
+    if (!error) {
+      setEditingEshop(null)
+      fetchData()
+      setStatus("✅ E-shop upraven.")
+    }
   }
 
   const handleAddAggregator = async () => {
@@ -67,6 +93,43 @@ export default function AdminPage() {
     if (!confirm(`🗑️ Opravdu smazat zdroj ${name}?`)) return
     await supabase.from('aggregators').delete().eq('id', id)
     setSelectedAggregator(''); fetchData();
+  }
+
+  // --- SPRÁVA DATOVODŮ (NOVÉ) ---
+  const handleAddDataSource = async () => {
+    if (!dsEshopId || !dsAggregator || !dsUrl) {
+      setStatus('❌ Vyplňte E-shop, Agregátor i URL adresu pro nový datovod.')
+      return
+    }
+    const { error } = await supabase.from('data_sources').insert({
+      eshop_id: parseInt(dsEshopId),
+      aggregator_name: dsAggregator,
+      source_url: dsUrl,
+      is_active: true,
+      auto_sync: true // Golem má defaultně povolený vjezd
+    })
+    if (!error) { 
+      setDsEshopId(''); setDsUrl(''); 
+      setStatus('✅ Datovod úspěšně přidán.');
+      fetchData(); 
+    } else {
+      setStatus(`❌ Chyba: ${error.message}`)
+    }
+  }
+
+  const handleToggleAutoSync = async (id: number, currentVal: boolean) => {
+    const { error } = await supabase.from('data_sources').update({ auto_sync: !currentVal }).eq('id', id)
+    if (!error) fetchData()
+  }
+
+  const handleDeleteDataSource = async (id: number) => {
+    if (!confirm('🗑️ Opravdu smazat tento datovod? Golem sem přestane chodit.')) return
+    await supabase.from('data_sources').delete().eq('id', id)
+    fetchData()
+  }
+
+  const handleForceScrape = async (ds: any) => {
+    setStatus(`⚡ Připravuji Bleskového Golema pro ID: ${ds.id}... (Tlačítko je připraveno, backend napojíme v dalším kroku!)`)
   }
 
   // --- NUKLEÁRNÍ RESET ---
@@ -96,7 +159,6 @@ export default function AdminPage() {
       const sourceName = selectedAggregator.toLowerCase();
       const finalReviews: any[] = [];
 
-      // 1. HEUREKA
       if (sourceName.includes('heureka')) {
         let cleanText = rawText.replace(/Zobrazit další recenze[\s\S]*/i, '');
         const blocks = cleanText.split(/Ověřený zákazník|Registrovaný uživatel/i);
@@ -146,11 +208,8 @@ export default function AdminPage() {
           }
         });
       }
-      
-      // 2. TRUSTED SHOPS
       else if (sourceName.includes('trusted')) {
         const blocks = rawText.split(/Community member|Člen komunity/i);
-        
         blocks.forEach(block => {
           const reviewOnly = block.split(/Odpověď od|Reply from/i)[0];
           if (!reviewOnly.trim() || reviewOnly.length < 20) return;
@@ -169,16 +228,10 @@ export default function AdminPage() {
           }
 
           const finalSnippet = cleanText.replace(/^\n+/, '').substring(0, 100).trim() + (cleanText.length > 100 ? '...' : '');
-          
-          if (rating >= 4.0) {
-            finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
-          } else {
-            finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
-          }
+          if (rating >= 4.0) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
+          else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
         });
       }
-
-      // 3. TRUSTPILOT
       else if (sourceName.includes('trustpilot')) {
         const blocks = rawText.split(/Date of experience:/i);
         blocks.slice(0, -1).forEach((block) => {
@@ -189,72 +242,8 @@ export default function AdminPage() {
           }
         });
       }
-
-      else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
-         throw new Error("Parser pro Zboží.cz čeká na kalibraci. Vložte ukázkový text do promptu!");
-      }
-
-      // 4. GOOGLE MAPS
-      else if (sourceName.includes('google') || sourceName.includes('maps')) {
-        if (rawText.includes('Review from Google')) {
-          const segments = rawText.split('Review from Google');
-          
-          segments.forEach((seg, index) => {
-            if (index === 0) return;
-            
-            const lines = seg.split('\n').map(l => l.trim()).filter(l => l !== '');
-            const ratingMatch = seg.match(/(\d)\/5/);
-            let rating = ratingMatch ? parseFloat(ratingMatch[1]) : 3.0;
-            
-            let textStartIndex = lines.findIndex(l => l.includes('ago') || l.includes('před') || l.includes('years') || l.includes('month'));
-            let reviewText = lines.slice(textStartIndex + 1).join(' ').replace(/…More|…Více/gi, '').trim();
-            
-            if (reviewText.length > 5) {
-              const finalSnippet = reviewText.substring(0, 100).trim() + (reviewText.length > 100 ? '...' : '');
-              if (rating >= 3.5) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
-              else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
-            }
-          });
-        } 
-        else if (rawText.includes('\uE5D4')) {
-          // Google Maps private-use emoji: star filled \uE5D4, star empty \uE8DC
-          const STAR_FULL = '\uE5D4'
-          const STAR_EMPTY = '\uE8DC'
-          const LIKE1 = '\uE838'
-          const LIKE2 = '\uE80D'
-          const blocks = rawText.split(STAR_FULL);
-          blocks.slice(1).forEach(block => {
-            let part1 = block.split(new RegExp('L\u00edbl\u00ed se mi|' + LIKE1 + '|' + LIKE2, 'i'))[0];
-            let cleanText = part1
-              .split('').filter(ch => ch !== STAR_FULL && ch !== STAR_EMPTY).join('')
-              .replace(/\u2026\s*V\u00edce/gi, '')
-              .trim();
-            cleanText = cleanText.replace(/^p\u0159ed\s+(\d+\s+)?\S+/i, '').trim();
-            
-            if (cleanText.length < 5) return;
-
-            let rating = 4.0; 
-            const txtLower = cleanText.toLowerCase();
-            if (txtLower.match(/nepříjemn|arogant|zhoršil|nedoporuč|špatn|hrůz|neochot|nikdy|ležérní|pomluv/)) rating = 1.0;
-            else if (txtLower.match(/skvěl|výborn|perfektn|ochotn|příjemn|poradili|pomohli|chvál|super/)) rating = 5.0;
-
-            const finalSnippet = cleanText.substring(0, 100).trim() + (cleanText.length > 100 ? '...' : '');
-            if (rating >= 3.5) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
-            else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
-          });
-        }
-        else {
-          throw new Error("Tento formát Google recenzí Jasoň nepoznává. Zkus zkopírovat větší kus stránky.");
-        }
-      }
-      else if (sourceName.includes('firmy') || sourceName.includes('mapy')) {
-         throw new Error("Parser pro Firmy.cz čeká na kalibraci. Vložte ukázkový text do promptu!");
-      }
-      else if (sourceName.includes('alza')) {
-         throw new Error("Parser pro Alzu čeká na kalibraci. Vložte ukázkový text do promptu!");
-      }
       else {
-        throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser. Zkontrolujte název zdroje.`);
+        throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser nebo ho Jason nepoznává.`);
       }
 
       if (finalReviews.length === 0) throw new Error("Nepodařilo se najít žádné recenze. Zkontroluj text.");
@@ -284,7 +273,7 @@ export default function AdminPage() {
       const reviews = dataObj.data?.reviews || dataObj.value || dataObj.reviews || dataObj.data?.productDetail?.reviews?.regular;
 
       if (!reviews || !Array.isArray(reviews)) {
-        throw new Error(`⚠️ Formát '${selectedAggregator}' není známý. Vývojář musí přidat překlad!`)
+        throw new Error(`⚠️ Formát není známý. Vývojář musí přidat překlad!`)
       }
 
       const totalStars = reviews.reduce((sum: any, rev: any) => sum + (rev.rating || 0), 0)
@@ -320,95 +309,43 @@ export default function AdminPage() {
     }
   }
 
-  const handleUpdateEshop = async () => {
-    if (!editingEshop) return
-    const { error } = await supabase.from('eshops').update({
-      name: editingEshop.name,
-      homepage_url: editingEshop.homepage_url,
-      logo_url: editingEshop.logo_url,
-      is_public: editingEshop.is_public // 👈 ZDE JE PŘIDANÁ VLAJKA
-    }).eq('id', editingEshop.id)
-
-    if (!error) {
-      setEditingEshop(null)
-      fetchData()
-      setStatus("✅ E-shop upraven.")
-    }
-  }
-
-  // Shared input class for light/dark
   const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
-    isDark
-      ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600'
-      : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
+    isDark ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
   }`
-
   const dk = isDark
 
   return (
     <div className={`min-h-screen transition-colors duration-300 ${dk ? 'bg-slate-950' : 'bg-slate-100'}`}>
-    <div className={`max-w-4xl mx-auto p-8 font-sans ${dk ? 'text-slate-200' : 'text-slate-800'}`}>
+    <div className={`max-w-6xl mx-auto p-8 font-sans ${dk ? 'text-slate-200' : 'text-slate-800'}`}>
 
-      {/* HEADER s togglem */}
+      {/* HEADER */}
       <div className="flex items-center justify-between mb-8">
-        <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.2</h1>
-        <button
-          onClick={toggleTheme}
-          className={`flex items-center gap-2 px-4 py-2 rounded-full font-bold text-sm border transition-all ${
-            dk
-              ? 'bg-slate-800 border-slate-700 text-slate-300 hover:bg-slate-700'
-              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 shadow-sm'
-          }`}
-        >
+        <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.3</h1>
+        <button onClick={toggleTheme} className={`flex items-center gap-2 px-4 py-2 rounded-full font-bold text-sm border transition-all ${dk ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
           {dk ? '☀️ Light mode' : '🌙 Dark mode'}
         </button>
       </div>
       
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-8 mb-8">
-
+      {/* HORNÍ ŘADA: E-SHOPY A AGREGÁTORY */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
         {/* SEKCE 1: SPRÁVA E-SHOPŮ */}
         <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-          <h2 className={`font-bold text-lg mb-4 font-serif italic ${dk ? 'text-blue-400' : 'text-blue-600'}`}>Katalog subjektů</h2>
+          <h2 className={`font-bold text-lg mb-4 font-serif italic ${dk ? 'text-blue-400' : 'text-blue-600'}`}>1. Katalog subjektů</h2>
           
           <div className={`p-4 rounded-lg mb-6 border ${dk ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
             <h3 className={`text-xs font-black uppercase mb-3 ${dk ? 'text-slate-500' : 'text-slate-400'}`}>
               {editingEshop ? '📝 Úprava záznamu' : '➕ Nový subjekt'}
             </h3>
             <div className="space-y-3">
-              <input
-                type="text"
-                placeholder="Název e-shopu"
-                className={inputCls}
-                value={editingEshop ? editingEshop.name : newEshopName}
-                onChange={e => editingEshop ? setEditingEshop({...editingEshop, name: e.target.value}) : setNewEshopName(e.target.value)}
-              />
-              <input
-                type="text"
-                placeholder="URL domovské stránky (https://...)"
-                className={inputCls}
-                value={editingEshop?.homepage_url || ''}
-                onChange={e => setEditingEshop({...editingEshop, homepage_url: e.target.value})}
-              />
-              <input
-                type="text"
-                placeholder="URL Loga (čtverec ideálně)"
-                className={inputCls}
-                value={editingEshop?.logo_url || ''}
-                onChange={e => setEditingEshop({...editingEshop, logo_url: e.target.value})}
-              />
-              {/* NOVÝ PŘEPÍNAČ VIDITELNOSTI */}
+              <input type="text" placeholder="Název e-shopu" className={inputCls} value={editingEshop ? editingEshop.name : newEshopName} onChange={e => editingEshop ? setEditingEshop({...editingEshop, name: e.target.value}) : setNewEshopName(e.target.value)} />
+              <input type="text" placeholder="URL domovské stránky (https://...)" className={inputCls} value={editingEshop?.homepage_url || ''} onChange={e => setEditingEshop({...editingEshop, homepage_url: e.target.value})} />
+              <input type="text" placeholder="URL Loga (čtverec ideálně)" className={inputCls} value={editingEshop?.logo_url || ''} onChange={e => setEditingEshop({...editingEshop, logo_url: e.target.value})} />
               {editingEshop && (
                 <label className={`flex items-center gap-2 mt-2 text-sm font-bold ${dk ? 'text-slate-300' : 'text-slate-700'}`}>
-                  <input
-                    type="checkbox"
-                    checked={editingEshop.is_public !== false} // Defaultně true
-                    onChange={e => setEditingEshop({...editingEshop, is_public: e.target.checked})}
-                    className="w-4 h-4 text-emerald-600 rounded bg-slate-900 border-slate-700 focus:ring-emerald-500"
-                  />
-                  👁️ Veřejný subjekt (Zobrazit na hlavní stránce Barometru)
+                  <input type="checkbox" checked={editingEshop.is_public !== false} onChange={e => setEditingEshop({...editingEshop, is_public: e.target.checked})} className="w-4 h-4 text-emerald-600 rounded bg-slate-900 border-slate-700 focus:ring-emerald-500" />
+                  👁️ Veřejný subjekt (Zobrazit na hlavní stránce)
                 </label>
               )}
-              
               <div className="flex gap-2 pt-2">
                 {editingEshop ? (
                   <>
@@ -428,11 +365,11 @@ export default function AdminPage() {
                 <div className="flex items-center gap-3">
                   {e.logo_url && <img src={e.logo_url} alt="" className={`w-6 h-6 rounded border object-contain ${dk ? 'border-slate-600 bg-slate-700' : 'border-slate-200 bg-white'}`} />}
                   <div className="flex flex-col">
-                  <span className={`font-medium ${dk ? 'text-slate-300' : 'text-slate-700'}`}>{e.name}</span>
-                  <span className={`text-[10px] font-black uppercase tracking-widest ${e.is_public !== false ? 'text-emerald-500' : 'text-rose-500'}`}>
-                  {e.is_public !== false ? '👁️ Public' : '🔒 Private'}
-                  </span>
-                </div>
+                    <span className={`font-medium ${dk ? 'text-slate-300' : 'text-slate-700'}`}>{e.name}</span>
+                    <span className={`text-[10px] font-black uppercase tracking-widest ${e.is_public !== false ? 'text-emerald-500' : 'text-rose-500'}`}>
+                      {e.is_public !== false ? '👁️ Public' : '🔒 Private'}
+                    </span>
+                  </div>
                 </div>
                 <div className="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                   <button onClick={() => setEditingEshop(e)} className={`font-bold px-2 py-1 ${dk ? 'text-blue-400 hover:text-blue-300' : 'text-blue-500 hover:text-blue-700'}`}>Upravit</button>
@@ -445,51 +382,119 @@ export default function AdminPage() {
 
         {/* SEKCE 2: AGREGÁTORY */}
         <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-          <h2 className={`font-bold text-lg mb-4 ${dk ? 'text-purple-400' : 'text-purple-600'}`}>Zdroje (Agregátory)</h2>
+          <h2 className={`font-bold text-lg mb-4 ${dk ? 'text-purple-400' : 'text-purple-600'}`}>2. Zdroje (Agregátory)</h2>
           <div className="flex gap-2 mb-4">
-            <input
-              type="text"
-              placeholder="Nový zdroj..."
-              className={inputCls}
-              value={newAggregatorName}
-              onChange={e => setNewAggregatorName(e.target.value)}
-            />
-            <button onClick={handleAddAggregator} className="bg-purple-600 hover:bg-purple-700 text-white px-4 rounded font-bold transition-colors">+</button>
+            <input type="text" placeholder="Nový agregátor..." className={inputCls} value={newAggregatorName} onChange={e => setNewAggregatorName(e.target.value)} />
+            <button onClick={handleAddAggregator} className="bg-purple-600 hover:bg-purple-700 text-white px-4 rounded font-bold">+</button>
           </div>
-          <div className={`max-h-40 overflow-y-auto border rounded p-2 text-sm ${dk ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'}`}>
+          <div className={`max-h-60 overflow-y-auto border rounded p-2 text-sm ${dk ? 'border-slate-700 bg-slate-800' : 'border-slate-200 bg-slate-50'}`}>
             {aggregators.map(a => (
-              <div key={a.id} className={`flex justify-between items-center p-2 border-b last:border-0 transition-colors ${dk ? 'hover:bg-slate-700 border-slate-700' : 'hover:bg-slate-100 border-slate-100'}`}>
+              <div key={a.id} className={`flex justify-between items-center p-2 border-b last:border-0 ${dk ? 'border-slate-700' : 'border-slate-100'}`}>
                 <span className={`font-medium ${dk ? 'text-slate-300' : 'text-slate-700'}`}>{a.name}</span>
-                <button onClick={() => handleDeleteAggregator(a.id, a.name)} className={`font-bold px-2 py-1 rounded transition-colors ${dk ? 'text-red-400 hover:text-red-300 hover:bg-red-900/20' : 'text-red-500 hover:text-red-700 hover:bg-red-50'}`}>Smazat</button>
+                <button onClick={() => handleDeleteAggregator(a.id, a.name)} className="text-red-500 font-bold px-2 py-1">Smazat</button>
               </div>
             ))}
           </div>
         </div>
       </div>
 
-      {/* SEKCE 3: HACKER MODE */}
+      {/* SEKCE 3: DATOVODY (NOVÁ SEKCE) */}
+      <div className={`mb-8 p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+        <h2 className={`font-bold text-xl mb-6 ${dk ? 'text-amber-400' : 'text-amber-600'}`}>⚙️ 3. Datovody (Řízení Golema)</h2>
+        
+        {/* Formulář pro nový datovod */}
+        <div className={`p-4 rounded-lg mb-6 border flex flex-col md:flex-row gap-4 items-end ${dk ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+          <div className="flex-1 w-full">
+            <label className={`block text-xs font-bold mb-1 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>E-shop</label>
+            <select className={inputCls} value={dsEshopId} onChange={e => setDsEshopId(e.target.value)}>
+              <option value="">-- Vyber --</option>
+              {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+            </select>
+          </div>
+          <div className="flex-1 w-full">
+            <label className={`block text-xs font-bold mb-1 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>Agregátor</label>
+            <select className={inputCls} value={dsAggregator} onChange={e => setDsAggregator(e.target.value)}>
+              <option value="">-- Vyber --</option>
+              {aggregators.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+            </select>
+          </div>
+          <div className="flex-[2] w-full">
+            <label className={`block text-xs font-bold mb-1 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>URL Adresa profilu</label>
+            <input type="url" placeholder="https://www.trustpilot.com/review/..." className={inputCls} value={dsUrl} onChange={e => setDsUrl(e.target.value)} />
+          </div>
+          <button onClick={handleAddDataSource} className="bg-amber-600 hover:bg-amber-700 text-white px-6 py-2 rounded font-bold h-[38px] transition-colors whitespace-nowrap">
+            + Přidat potrubí
+          </button>
+        </div>
+
+        {/* Seznam datovodů s přepínači */}
+        <div className="space-y-3">
+          {dataSources.map(ds => {
+            const eshopName = eshops.find(e => e.id === ds.eshop_id)?.name || 'Neznámý e-shop'
+            return (
+              <div key={ds.id} className={`flex flex-col lg:flex-row items-center justify-between p-4 rounded-lg border ${dk ? 'bg-slate-800 border-slate-700' : 'bg-white border-slate-200'}`}>
+                
+                <div className="flex-1 mb-3 lg:mb-0">
+                  <div className="flex items-center gap-2">
+                    <span className={`font-black ${dk ? 'text-slate-200' : 'text-slate-800'}`}>{eshopName}</span>
+                    <span className={`text-xs px-2 py-0.5 rounded uppercase font-bold ${dk ? 'bg-slate-700 text-slate-300' : 'bg-slate-200 text-slate-600'}`}>{ds.aggregator_name}</span>
+                  </div>
+                  <div className={`text-xs mt-1 truncate max-w-md ${dk ? 'text-slate-500' : 'text-slate-400'}`} title={ds.source_url}>{ds.source_url}</div>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  {/* PŘEPÍNAČ AUTO-SYNC */}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <span className={`text-xs font-bold uppercase ${ds.auto_sync ? 'text-emerald-500' : 'text-slate-500'}`}>
+                      {ds.auto_sync ? 'Auto Golem' : 'Manuál'}
+                    </span>
+                    <div 
+                      onClick={() => handleToggleAutoSync(ds.id, ds.auto_sync)}
+                      className={`w-12 h-6 flex items-center rounded-full p-1 transition-colors ${ds.auto_sync ? 'bg-emerald-500' : 'bg-slate-600'}`}
+                    >
+                      <div className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${ds.auto_sync ? 'translate-x-6' : 'translate-x-0'}`}></div>
+                    </div>
+                  </label>
+                  
+                  {/* TLAČÍTKO BLESK */}
+                  <button 
+                    onClick={() => handleForceScrape(ds)}
+                    className={`flex items-center gap-1 px-3 py-1.5 rounded font-bold text-xs transition-colors shadow-sm ${dk ? 'bg-indigo-900/50 text-indigo-300 hover:bg-indigo-800' : 'bg-indigo-100 text-indigo-700 hover:bg-indigo-200'}`}
+                  >
+                    ⚡ Vytěžit
+                  </button>
+
+                  {/* TLAČÍTKO SMAZAT */}
+                  <button onClick={() => handleDeleteDataSource(ds.id)} className="text-red-500 hover:text-red-700 px-2 py-1 font-bold text-lg leading-none" title="Smazat datovod">
+                    ×
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+          {dataSources.length === 0 && (
+            <div className={`text-center p-6 text-sm italic border-2 border-dashed rounded-lg ${dk ? 'border-slate-700 text-slate-500' : 'border-slate-300 text-slate-400'}`}>
+              Zatím tu nejsou žádné datovody. Přidejte první nahoře!
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* SEKCE 4: HACKER MODE (Původní Jason) */}
       <div className={`text-white p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-950 border-slate-800' : 'bg-slate-800 border-slate-700'}`}>
-        <h2 className="font-bold text-xl mb-6 text-emerald-400">🤖 AI Barometr - Kormidlo</h2>
+        <h2 className="font-bold text-xl mb-6 text-emerald-400">🤖 AI Barometr - Kormidlo (Manuální import)</h2>
         
         <div className="grid grid-cols-2 gap-6 mb-6">
           <div>
             <label className="block text-sm font-bold mb-2 text-slate-300">Cílový E-shop:</label>
-            <select
-              className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
-              value={selectedEshop}
-              onChange={e => setSelectedEshop(e.target.value)}
-            >
+            <select className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} value={selectedEshop} onChange={e => setSelectedEshop(e.target.value)}>
               <option value="">-- Vyber --</option>
               {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
             </select>
           </div>
           <div>
             <label className="block text-sm font-bold mb-2 text-slate-300">Zdroj dat:</label>
-            <select
-              className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
-              value={selectedAggregator}
-              onChange={e => setSelectedAggregator(e.target.value)}
-            >
+            <select className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} value={selectedAggregator} onChange={e => setSelectedAggregator(e.target.value)}>
               <option value="">-- Vyber --</option>
               {aggregators.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
             </select>
@@ -498,47 +503,24 @@ export default function AdminPage() {
 
         <div className="mb-6">
           <label className="block text-sm font-bold mb-2 text-slate-300">URL adresa zdroje (odkaz na recenze):</label>
-          <input
-            className={`w-full p-3 rounded border text-emerald-200 focus:border-emerald-400 focus:outline-none ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`}
-            type="url"
-            placeholder="https://obchody.heureka.cz/..."
-            value={sourceUrl}
-            onChange={e => setSourceUrl(e.target.value)}
-          />
+          <input className={`w-full p-3 rounded border text-emerald-200 focus:border-emerald-400 focus:outline-none ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} type="url" placeholder="https://obchody.heureka.cz/..." value={sourceUrl} onChange={e => setSourceUrl(e.target.value)} />
         </div>
 
         <div className="mb-6 p-4 border border-emerald-500/30 rounded-lg bg-slate-900/80">
           <label className="block text-sm font-bold mb-2 text-emerald-300 flex justify-between">
             <span>1. Nástroj: Syrový text zkopírovaný z webu</span>
           </label>
-          <textarea
-            className={`w-full p-3 rounded border text-slate-300 h-24 text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`}
-            placeholder="Zde vlož zkopírovaný text recenzí..."
-            value={rawText}
-            onChange={e => setRawText(e.target.value)}
-          />
-          <button onClick={handleAutoConvert} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded font-bold w-full transition-colors">
-            ✨ Magicky převést na čistý JSON
-          </button>
+          <textarea className={`w-full p-3 rounded border text-slate-300 h-24 text-sm mb-3 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`} placeholder="Zde vlož zkopírovaný text recenzí..." value={rawText} onChange={e => setRawText(e.target.value)} />
+          <button onClick={handleAutoConvert} className="bg-emerald-600 hover:bg-emerald-500 text-white px-4 py-2 rounded font-bold w-full transition-colors">✨ Magicky převést na čistý JSON</button>
         </div>
 
         <label className="block text-sm font-bold mb-2 text-slate-300">2. Výsledný JSON (připraveno k uložení):</label>
-        <textarea
-          className={`w-full p-4 rounded border text-emerald-200 h-48 font-mono text-xs mb-6 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`}
-          value={jsonInput}
-          onChange={e => setJsonInput(e.target.value)}
-        />
+        <textarea className={`w-full p-4 rounded border text-emerald-200 h-48 font-mono text-xs mb-6 focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-800 border-slate-600'}`} value={jsonInput} onChange={e => setJsonInput(e.target.value)} />
 
-        <button onClick={handleProcess} className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-4 rounded-lg font-black text-lg w-full transition-colors shadow-lg">
-          Uložit skóre do Barometru
-        </button>
+        <button onClick={handleProcess} className="bg-blue-600 hover:bg-blue-500 text-white px-6 py-4 rounded-lg font-black text-lg w-full transition-colors shadow-lg">Uložit skóre do Barometru</button>
         
         {status && (
-          <div className={`mt-6 p-4 rounded text-center font-bold border ${
-            status.includes('❌') || status.includes('⚠️')
-              ? 'bg-red-900/50 text-red-300 border-red-700'
-              : 'bg-emerald-900/50 text-emerald-300 border-emerald-700'
-          }`}>
+          <div className={`mt-6 p-4 rounded text-center font-bold border ${status.includes('❌') || status.includes('⚠️') ? 'bg-red-900/50 text-red-300 border-red-700' : 'bg-emerald-900/50 text-emerald-300 border-emerald-700'}`}>
             {status}
           </div>
         )}
