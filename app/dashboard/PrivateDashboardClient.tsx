@@ -61,7 +61,7 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
         return { ...shop, metrics: calculateScore(id) }
       }).filter(Boolean)
       
-      trackedData.sort((a, b) => parseFloat(b.metrics.score) - parseFloat(a.metrics.score))
+      trackedData.sort((a: any, b: any) => parseFloat(b.metrics.score) - parseFloat(a.metrics.score))
       setTrackedShopsData(trackedData)
     }
     setLoading(false)
