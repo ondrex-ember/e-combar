@@ -152,6 +152,7 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
   if (loading && !profile) return <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 font-bold">Načítám laboratoř...</div>
 
   const isPro = profile?.subscription_tier === 'pro'
+  const isTier3 = profile?.subscription_tier === 'vip' // nebo 'ultra', 'tier3'...
   const t = dictionaries[lang] || dictionaries['cs']
 
   return (
@@ -194,7 +195,7 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
           )}
         </div>
 
-        <div className="relative">
+          <div className="relative">
           <h2 className="text-xl font-bold text-slate-800 dark:text-slate-200 mb-4 pl-2 flex items-center gap-2">
             {t.dash_tracked || 'Sledování konkurence'}
             {!isPro && <span className="text-xs bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400 px-2 py-0.5 rounded font-black uppercase">{t.dash_pro_badge || 'PRO'}</span>}
@@ -229,28 +230,41 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
                     </button>
                   </div>
                 </div>
-                {/* --- NOVÝ VIP BLOK --- */}
+
+                {/* --- VIP BLOK (Podmíněný pro úroveň premium) --- */}
                 <div className="mb-6 pt-6 border-t border-slate-200 dark:border-slate-800">
                   <label className="block text-sm font-bold text-slate-700 dark:text-slate-300 mb-2">
                     Nebo vložte URL cizího e-shopu z Trustpilotu (VIP Blesková analýza ⚡)
                   </label>
-                  <div className="flex gap-2 w-full max-w-2xl">
-                    <input 
-                      type="url"
-                      placeholder="např. https://www.trustpilot.com/review/alza.cz"
-                      value={vipUrl}
-                      onChange={(e) => setVipUrl(e.target.value)}
-                      className="flex-1 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-                      disabled={isScraping}
-                    />
-                    <button 
-                      onClick={handleVipScrape} 
-                      disabled={isScraping || !vipUrl}
-                      className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-800 disabled:opacity-50 text-white px-6 py-2 rounded-lg font-bold shadow-md transition-all flex items-center gap-2 whitespace-nowrap"
-                    >
-                      {isScraping ? '⚙️ Analyzuji...' : '⚡ Bleskově analyzovat'}
-                    </button>
-                  </div>
+                  
+                  {profile?.subscription_tier === 'premium' ? (
+                    <div className="flex gap-2 w-full max-w-2xl">
+                      <input 
+                        type="url"
+                        placeholder="např. https://www.trustpilot.com/review/alza.cz"
+                        value={vipUrl}
+                        onChange={(e) => setVipUrl(e.target.value)}
+                        className="flex-1 p-2 rounded-lg border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-950 text-slate-800 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-indigo-500"
+                        disabled={isScraping}
+                      />
+                      <button 
+                        onClick={handleVipScrape} 
+                        disabled={isScraping || !vipUrl}
+                        className="bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-800 disabled:opacity-50 text-white px-6 py-2 rounded-lg font-bold shadow-md transition-all flex items-center gap-2 whitespace-nowrap"
+                      >
+                        {isScraping ? '⚙️ Analyzuji...' : '⚡ Bleskově analyzovat'}
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="bg-indigo-50 dark:bg-indigo-900/20 border border-indigo-200 dark:border-indigo-800 rounded-xl p-4 flex items-center justify-between">
+                      <span className="text-indigo-800 dark:text-indigo-300 font-medium">
+                        Tato funkce je dostupná pouze v <strong>LEVEL 3 (PREMIUM)</strong>.
+                      </span>
+                      <button className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-lg font-bold text-sm shadow-md transition-all">
+                        Odemknout bleskovou analýzu
+                      </button>
+                    </div>
+                  )}
                 </div>
                 {/* --- KONEC VIP BLOKU --- */}
 
