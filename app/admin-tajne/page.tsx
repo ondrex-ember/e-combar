@@ -129,7 +129,33 @@ export default function AdminPage() {
   }
 
   const handleForceScrape = async (ds: any) => {
-    setStatus(`⚡ Připravuji Bleskového Golema pro ID: ${ds.id}... (Tlačítko je připraveno, backend napojíme v dalším kroku!)`)
+    if (!ds.source_url || !ds.eshop_id || !ds.aggregator_name) return
+    
+    setStatus(`⚡ Odpaluji bleskovou těžbu pro ${ds.aggregator_name}...`)
+    
+    try {
+      const res = await fetch('/api/admin-scrape', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          url: ds.source_url, 
+          eshopId: ds.eshop_id, 
+          aggregator: ds.aggregator_name 
+        })
+      })
+      
+      const data = await res.json()
+
+      if (!res.ok) {
+        setStatus(`❌ Chyba těžby: ${data.error}`)
+      } else {
+        setStatus(`✅ Úspěch! Vytěženo ${data.count} recenzí. Nové AI skóre: ${data.score}`)
+        // Volitelně můžeme po úspěchu i refreshnout data v dashboardu, 
+        // ale pro admina stačí tato zpráva.
+      }
+    } catch (err) {
+      setStatus("❌ Kritická chyba při komunikaci s motorem.")
+    }
   }
 
   // --- NUKLEÁRNÍ RESET ---
