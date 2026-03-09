@@ -3,78 +3,65 @@ import { supabase } from '@/lib/supabase'
 
 export async function POST(req: Request) {
   try {
-    const { url, eshopId, aggregator } = await req.json()
+    const { url, userId } = await req.json()
 
-    if (!url || !eshopId || !aggregator) {
-      return NextResponse.json({ error: 'Chybí povinné parametry (URL, ID e-shopu nebo Agregátor)' }, { status: 400 })
+    if (!url || !userId) {
+      return NextResponse.json({ error: 'Chybí URL nebo ID uživatele' }, { status: 400 })
     }
 
+    // 1. Vydolování názvu e-shopu z URL (např. získá "alza.cz" z "trustpilot.com/review/alza.cz")
+    const domainMatch = url.match(/review\/([^/]+)/)
+    const domainName = domainMatch ? domainMatch[1] : 'Neznámý VIP E-shop'
+
+    // 2. Bleskový Golem - stažení HTML přímo z Vercel serveru
     const response = await fetch(url, {
       headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36" }
     })
     const html = await response.text()
 
-    let rawReviews: any[] = []
-
-    if (aggregator.toLowerCase().includes('trustpilot')) {
-      const nextDataMatch = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
-      if (!nextDataMatch) return NextResponse.json({ error: 'Nenalezeny Trustpilot recenze.' }, { status: 400 })
-      
-      const fullData = JSON.parse(nextDataMatch[1])
-      rawReviews = fullData.props.pageProps.reviews || []
-    } else {
-      return NextResponse.json({ error: `Přímé vytěžení pro ${aggregator} zatím není zkalibrováno.` }, { status: 400 })
+    // 3. Chirurgická těžba recenzí z __NEXT_DATA__
+    const nextDataMatch = html.match(/<script id="__NEXT_DATA__" type="application\/json">([\s\S]*?)<\/script>/)
+    if (!nextDataMatch) {
+      return NextResponse.json({ error: 'Nenalezeny žádné recenze. Zkontrolujte URL.' }, { status: 400 })
     }
 
+    const fullData = JSON.parse(nextDataMatch[1])
+    const rawReviews = fullData.props.pageProps.reviews || []
+    
     if (rawReviews.length === 0) {
-      return NextResponse.json({ error: 'E-shop nemá na této URL žádné recenze.' }, { status: 400 })
+      return NextResponse.json({ error: 'E-shop nemá na Trustpilotu žádné recenze.' }, { status: 400 })
     }
 
-// --- DEEP CODING: MECHANIKA BUBLIN (BEZ ZKRACOVÁNÍ) ---
-    let totalStars = 0
-    const prosTexts: string[] = []
-    const consTexts: string[] = []
-
-    rawReviews.forEach((r: any) => {
-      totalStars += r.rating
-      
-      // Kontrola, zda recenze vůbec obsahuje text
-      const text = r.text ? r.text.trim() : ""
-      
-      if (text.length > 10) { // Ignorujeme jednoslovné výkřiky
-        // ŽÁDNÉ OŘEZÁVÁNÍ! Ukládáme celý text, dashboard si ho odscroluje.
-        if (r.rating >= 4) {
-          prosTexts.push(text)
-        } else if (r.rating <= 3) {
-          consTexts.push(text)
-        }
-      }
-    })
-
+    // 4. Výpočet našeho AI skóre
+    const totalStars = rawReviews.reduce((sum: number, r: any) => sum + r.rating, 0)
     const aiScore = ((totalStars / rawReviews.length) * 2).toFixed(1)
 
-    // Vybereme první 3 reálné texty (nebo méně, pokud jich tolik není)
-    const topPros = prosTexts.slice(0, 3)
-    const topCons = consTexts.slice(0, 3)
+    // 5. Uložení privátního e-shopu do Supabase (is_public = FALSE -> VIP soukromí!)
+    const { data: newEshop, error: eshopError } = await supabase
+      .from('eshops')
+      .insert({
+        name: domainName,
+        slug: domainName.toLowerCase().replace(/[^a-z0-9]+/g, '-'),
+        is_public: false
+      })
+      .select('id')
+      .single()
 
-    // Záchranná brzda
-    if (topPros.length === 0) topPros.push('Spokojenost zákazníků')
-    if (topCons.length === 0) topCons.push('Bez výrazných negativ')
+    if (eshopError) throw eshopError
 
-    // --- ULOŽENÍ DO DATABÁZE ---
-    const { error } = await supabase.from('evaluations').insert({
-      eshop_id: parseInt(eshopId),
+    // 6. Uložení evaluace do databáze
+    await supabase.from('evaluations').insert({
+      eshop_id: newEshop.id,
       score: parseFloat(aiScore),
-      top_pros: topPros, // Zde se ukládají texty pro bubliny!
-      top_cons: topCons, // Zde se ukládají texty pro bubliny!
-      source_name: aggregator,
+      top_pros: ['Rychlá VIP analýza'],
+      top_cons: ['Rychlá VIP analýza'],
+      source_name: 'Trustpilot',
       source_url: url,
       reviews_count: rawReviews.length
     })
 
-    if (error) throw error
-
-    return NextResponse.json({ success: true, score: aiScore, count: rawReviews.length })
+    // Vracíme ID nového e-shopu, aby si ho dashboard mohl rovnou přidat
+    return NextResponse.json({ success: true, newEshopId: newEshop.id })
 
   } catch (err: any) {
     return NextResponse.json({ error: err.message }, { status: 500 })
