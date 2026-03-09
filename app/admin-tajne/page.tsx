@@ -178,7 +178,7 @@ const handleForceScrape = async (ds: any) => {
     }
   }
 
-  // // --- CHYTRÝ KONVERTOR (JASOŇ v3.1) ---
+// --- CHYTRÝ KONVERTOR (JASOŇ v3.2) ---
   const handleAutoConvert = () => {
     try {
       if (!rawText) throw new Error("Vlož nejprve zkopírovaný text!");
@@ -236,40 +236,41 @@ const handleForceScrape = async (ds: any) => {
           }
         });
       }
-      else if (sourceName.includes('trustpilot')) {
-        // 1. Rozsekáme text na jednotlivé recenze
-        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z|•\s*\n\s*\d+\s*review/i);
-        if (blocks.length > 0) blocks.shift(); // Zahodíme hlavičku
-
-        blocks.forEach((block) => {
-          // 2. CHIRURGICKÝ ŘEZ: Nemilosrdně odřízneme odpověď obchodníka (AJ, CZ, DE)
-          // Vše od "Reply from" dál se prostě zahodí.
-          const customerPart = block.split(/Reply from|Odpověď od|Antwort von/i)[0];
-
-          // 3. Rozdělíme čistou zákaznickou část na řádky a vyfiltrujeme balast
-          const lines = customerPart.split('\n')
-            .map(l => l.trim())
-            .filter(l => 
-              l.length > 3 && // Ignorujeme prázdné nebo miniaturní řádky
-              !l.toLowerCase().includes('useful') &&
-              !l.toLowerCase().includes('share') &&
-              !l.match(/^(rated \d out of \d stars|hodnoceno \d z \d|bewertet mit \d von \d)/i) && // Hodnocení
-              !l.match(/^\d+ (hours|days|day|minutes|months|years) ago/i) && // Anglický čas
-              !l.match(/^(vor \d+ stunden|vor \d+ tagen|vor einem tag)/i) && // Německý čas
-              !l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}/i) // Datum
-            );
+      else if (sourceName.includes('trusted')) {
+        // NOVÁ LOGIKA PRO TRUSTED SHOPS:
+        // Text z CEWE.de je rozbitý do bloků, které VŽDY končí "Melden" (Nahlásit). 
+        // Budeme tedy text sekat odzadu - podle slova Melden/Report/Nahlásit.
+        const blocks = rawText.split(/Melden|Report|Nahlásit/i);
+        
+        blocks.forEach(block => {
+          // Odstraníme z bloku vše, co je před slovem "Verifiziert" nebo "Ověřeno"
+          const verifiedSplit = block.split(/Verifiziert|Ověřeno|Verified/i);
           
-          if (lines.length > 0) {
-            // 4. Zákazník mohl psát do odstavců (např. nadpis + text). 
-            // Nesnažíme se hledat nejdelší řádek, prostě všechny čisté řádky spojíme do jedné věty.
-            const snippet = lines.join(' ');
+          if (verifiedSplit.length > 1) {
+            // Text recenze je vždy to, co následuje za slovem "Verifiziert"
+            let rawReview = verifiedSplit[1];
+            
+            // Odřízneme odpověď obchodu, pokud tam je
+            rawReview = rawReview.split(/Odpověď od|Reply from|Antwort von/i)[0];
+            
+            // Vyčistíme balast a spojíme to zpět do věty
+            const lines = rawReview.split('\n')
+              .map(l => l.trim())
+              .filter(l => 
+                l.length > 3 &&
+                !l.toLowerCase().includes('hilfreich') &&
+                !l.toLowerCase().includes('mehr anzeigen') &&
+                !l.toLowerCase().includes('useful') &&
+                !l.toLowerCase().includes('show more')
+              );
+
+            const snippet = lines.join(' ').trim();
             
             if (snippet.length > 10) {
-              let rating = 4.0; 
+              let rating = 5.0; // TS dává většinou kladné, sentiment to případně sníží
               const txtLower = snippet.toLowerCase();
               
-              // Analýza sentimentu vč. němčiny
-              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler/)) {
+              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme/)) {
                  rating = 2.0;
               }
 
@@ -280,29 +281,38 @@ const handleForceScrape = async (ds: any) => {
         });
       }
       else if (sourceName.includes('trustpilot')) {
-        // NOVÁ LOGIKA PRO TRUSTPILOT: Jasoň seká text i podle "•\nx review(s)"
         const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z|•\s*\n\s*\d+\s*review/i);
-        if (blocks.length > 0) blocks.shift(); // Zahodíme hlavičku
+        if (blocks.length > 0) blocks.shift(); 
 
         blocks.forEach((block) => {
-          // Rozdělíme na řádky, ignorujeme krátké výkřiky a tlačítka z webu (Useful, Share, Reply)
-          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 10 && !l.toLowerCase().includes('useful') && !l.toLowerCase().includes('share') && !l.toLowerCase().includes('reply from'));
+          const customerPart = block.split(/Reply from|Odpověď od|Antwort von/i)[0];
+
+          const lines = customerPart.split('\n')
+            .map(l => l.trim())
+            .filter(l => 
+              l.length > 3 && 
+              !l.toLowerCase().includes('useful') &&
+              !l.toLowerCase().includes('share') &&
+              !l.match(/^(rated \d out of \d stars|hodnoceno \d z \d|bewertet mit \d von \d)/i) && 
+              !l.match(/^\d+ (hours|days|day|minutes|months|years) ago/i) && 
+              !l.match(/^(vor \d+ stunden|vor \d+ tagen|vor einem tag)/i) && 
+              !l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}/i) 
+            );
           
           if (lines.length > 0) {
-            // Nejdelší řádek v bloku je s největší pravděpodobností text recenze!
-            const snippet = lines.reduce((a, b) => a.length > b.length ? a : b, "");
+            const snippet = lines.join(' ');
             
-            let rating = 4.0; 
-            const txtLower = snippet.toLowerCase();
-            
-            // Analýza sentimentu vč. německých slovíček
-            if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf/)) {
-               rating = 2.0;
-            }
+            if (snippet.length > 10) {
+              let rating = 4.0; 
+              const txtLower = snippet.toLowerCase();
+              
+              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler/)) {
+                 rating = 2.0;
+              }
 
-            // Opět bez ořezávání znaků
-            if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
-            else finalReviews.push({ rating, pros: [], cons: [snippet] });
+              if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+              else finalReviews.push({ rating, pros: [], cons: [snippet] });
+            }
           }
         });
       }
