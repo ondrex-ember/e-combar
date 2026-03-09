@@ -30,7 +30,7 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: 'E-shop nemá na této URL žádné recenze.' }, { status: 400 })
     }
 
-    // --- DEEP CODING: MECHANIKA BUBLIN ---
+// --- DEEP CODING: MECHANIKA BUBLIN (BEZ ZKRACOVÁNÍ) ---
     let totalStars = 0
     const prosTexts: string[] = []
     const consTexts: string[] = []
@@ -42,14 +42,11 @@ export async function POST(req: Request) {
       const text = r.text ? r.text.trim() : ""
       
       if (text.length > 10) { // Ignorujeme jednoslovné výkřiky
-        // Oříznutí pro bublinu na cca 150 znaků, aby nerozbila UI
-        const snippet = text.length > 150 ? text.substring(0, 150) + '...' : text
-
-        // Rozdělení podle hodnocení
+        // ŽÁDNÉ OŘEZÁVÁNÍ! Ukládáme celý text, dashboard si ho odscroluje.
         if (r.rating >= 4) {
-          prosTexts.push(snippet)
+          prosTexts.push(text)
         } else if (r.rating <= 3) {
-          consTexts.push(snippet)
+          consTexts.push(text)
         }
       }
     })
@@ -60,8 +57,7 @@ export async function POST(req: Request) {
     const topPros = prosTexts.slice(0, 3)
     const topCons = consTexts.slice(0, 3)
 
-    // Záchranná brzda: Pokud náhodou e-shop nemá žádná pozitiva/negativa, 
-    // dáme tam zástupný text, aby React na frontendu nespadl na prázdném poli.
+    // Záchranná brzda
     if (topPros.length === 0) topPros.push('Spokojenost zákazníků')
     if (topCons.length === 0) topCons.push('Bez výrazných negativ')
 
