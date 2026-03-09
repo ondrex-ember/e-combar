@@ -1,91 +1,94 @@
 import { NextResponse } from 'next/server'
 import { supabase } from '@/lib/supabase'
 
-// 1. NAČTENÍ KLÍČE (Z Environment Variables ve Vercelu)
-const API_KEY = process.env.API_KEY 
-
-// --- 1. VÝDEJ ÚKOLŮ (Metoda GET) ---
+// 1. GET METODA: Golem si žádá o seznam URL k vytěžení
 export async function GET(request: Request) {
   const { searchParams } = new URL(request.url)
-  const key = searchParams.get('apiKey')
+  const apiKey = searchParams.get('apiKey')
   const aggregator = searchParams.get('aggregator')
 
-  // DIAGNOSTIKA do logů Vercelu
-  console.log("--- GET REQUEST ---")
-  console.log("Poslaný klíč:", key)
-  console.log("Klíč v systému:", API_KEY ? "JE NASTAVEN" : "CHYBÍ V NASTAVENÍ!")
-
-  if (key !== API_KEY) {
-    return NextResponse.json({ error: "Unauthorized", detail: "Klíče se neshodují" }, { status: 401 })
-  }
-  
-  if (!aggregator) {
-    return NextResponse.json({ error: 'Missing aggregator' }, { status: 400 })
+  if (apiKey !== process.env.API_KEY) {
+    return NextResponse.json({ error: 'Unauthorized: Špatný klíč' }, { status: 401 })
   }
 
-  // Najdeme aktivní zdroje v Supabase
+  // Golem dostane jen ty datovody, které mají zapnutý auto_sync
   const { data, error } = await supabase
     .from('data_sources')
-    .select('eshop_id, source_url')
+    .select('*')
     .eq('aggregator_name', aggregator)
     .eq('is_active', true)
+    .eq('auto_sync', true)
 
   if (error) return NextResponse.json({ error: error.message }, { status: 500 })
   return NextResponse.json(data || [])
 }
 
-// --- 2. PŘÍJEM DAT (Metoda POST) ---
-export async function POST(req: Request) {
+// 2. POST METODA: Golem posílá vytěžená data zpět k uložení
+export async function POST(request: Request) {
   try {
-    const body = await req.json()
-    const { eshopId, aggregator, url, reviews, apiKey } = body 
+    const body = await request.json()
+    const { eshopId, aggregator, url, reviews, apiKey } = body
 
-    // Kontrola klíče v POST
-    if (apiKey !== API_KEY) {
-      return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+    // Ochrana brány
+    if (apiKey !== process.env.API_KEY) {
+      return NextResponse.json({ error: 'Neplatný API klíč' }, { status: 401 })
     }
 
-    if (!reviews || !Array.isArray(reviews) || reviews.length === 0) {
-      return NextResponse.json({ error: "Nebyla přijata žádná data s recenzemi." }, { status: 400 })
+    if (!eshopId || !aggregator || !reviews || !Array.isArray(reviews)) {
+      return NextResponse.json({ error: 'Chybí povinná data nebo jsou ve špatném formátu' }, { status: 400 })
     }
 
-  // Matematické zpracování sentimentu (Skóre zůstává)
-    const totalStars = reviews.reduce((sum: number, rev: any) => sum + (parseFloat(rev.rating) || 0), 0)
+    // Výpočet AI Skóre a analýza plusů/mínusů
+    const totalStars = reviews.reduce((sum: any, rev: any) => sum + (rev.rating || 0), 0)
     const aiScore = ((totalStars / reviews.length) * 2).toFixed(1)
 
-    // --- DEEP CODING: MECHANIKA BUBLIN PRO GAS ---
-    const prosTexts: string[] = []
-    const consTexts: string[] = []
-
+    const prosCounter: any = {}; const consCounter: any = {};
     reviews.forEach((rev: any) => {
-      // Projdeme všechny texty, co nám Golem poslal, a pokud jsou to smysluplné věty (>10 znaků), uložíme je.
-      (rev.pros || []).forEach((p: string) => { 
-        if (p && p.trim().length > 10) prosTexts.push(p.trim()) 
-      });
-      (rev.cons || []).forEach((c: string) => { 
-        if (c && c.trim().length > 10) consTexts.push(c.trim()) 
-      });
-    })
+      const plusy = rev.pros || [];
+      const minusy = rev.cons || [];
+      plusy.forEach((p: string) => { if(p) prosCounter[p] = (prosCounter[p] || 0) + 1 })
+      minusy.forEach((c: string) => { if(c) consCounter[c] = (consCounter[c] || 0) + 1 })
+    });
 
-    // Žádné složité počítání frekvence, prostě vezmeme první 3 plnohodnotné texty
-    const topPros = prosTexts.slice(0, 3)
-    const topCons = consTexts.slice(0, 3)
+    const topPros = Object.entries(prosCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
+    const topCons = Object.entries(consCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
 
-    // Uložení do Supabase
-    const { error } = await supabase.from('evaluations').insert({
-      eshop_id: parseInt(eshopId),
+    // --- CHYTRÝ UPSERT ---
+    // 1. Zjistíme, jestli pro tento e-shop a zdroj už máme záznam
+    const { data: existingData } = await supabase
+      .from('evaluations')
+      .select('id')
+      .eq('eshop_id', eshopId)
+      .eq('source_name', aggregator)
+      .single();
+
+    // 2. Připravíme náklad (včetně čerstvého časového razítka)
+    const payload = {
+      eshop_id: eshopId,
       score: parseFloat(aiScore),
-      top_pros: topPros.length > 0 ? topPros : ['Dobré hodnocení'],
-      top_cons: topCons.length > 0 ? topCons : ['Bez výrazných negativ'],
+      top_pros: topPros.length > 0 ? topPros : ['Spokojenost'],
+      top_cons: topCons.length > 0 ? topCons : ['Bez negativ'],
       source_name: aggregator,
       source_url: url,
-      reviews_count: reviews.length
-    })
+      reviews_count: reviews.length,
+      created_at: new Date().toISOString() // Dnešní čas pro frontend!
+    };
 
-    if (error) throw error
-    return NextResponse.json({ success: true, score: aiScore })
+    let dbError;
+    // 3. Uložíme nebo přepíšeme
+    if (existingData) {
+      const { error } = await supabase.from('evaluations').update(payload).eq('id', existingData.id);
+      dbError = error;
+    } else {
+      const { error } = await supabase.from('evaluations').insert([payload]);
+      dbError = error;
+    }
 
-  } catch (err: any) {
-    return NextResponse.json({ error: err.message }, { status: 500 })
+    if (dbError) throw dbError;
+
+    return NextResponse.json({ success: true, score: aiScore, count: reviews.length })
+
+  } catch (error: any) {
+    return NextResponse.json({ error: error.message }, { status: 500 })
   }
 }
