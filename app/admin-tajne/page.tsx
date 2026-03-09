@@ -178,7 +178,7 @@ const handleForceScrape = async (ds: any) => {
     }
   }
 
-  // --- CHYTRÝ KONVERTOR (JASOŇ v3.1) ---
+  // // --- CHYTRÝ KONVERTOR (JASOŇ v3.1) ---
   const handleAutoConvert = () => {
     try {
       if (!rawText) throw new Error("Vlož nejprve zkopírovaný text!");
@@ -261,13 +261,13 @@ const handleForceScrape = async (ds: any) => {
         });
       }
       else if (sourceName.includes('trustpilot')) {
-        // Jasoň bere CZ i EN verzi a chytře hledá nejdelší text (samotnou recenzi)
-        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z/i);
+        // NOVÁ LOGIKA PRO TRUSTPILOT: Jasoň seká text i podle "•\nx review(s)"
+        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z|•\s*\n\s*\d+\s*review/i);
         if (blocks.length > 0) blocks.shift(); // Zahodíme hlavičku
 
         blocks.forEach((block) => {
-          // Rozdělíme na řádky a vezmeme jen ty, které mají smysl
-          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 15);
+          // Rozdělíme na řádky, ignorujeme krátké výkřiky a tlačítka z webu (Useful, Share, Reply)
+          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 10 && !l.toLowerCase().includes('useful') && !l.toLowerCase().includes('share') && !l.toLowerCase().includes('reply from'));
           
           if (lines.length > 0) {
             // Nejdelší řádek v bloku je s největší pravděpodobností text recenze!
@@ -276,8 +276,8 @@ const handleForceScrape = async (ds: any) => {
             let rating = 4.0; 
             const txtLower = snippet.toLowerCase();
             
-            // Jednoduchá analýza sentimentu
-            if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit/)) {
+            // Analýza sentimentu vč. německých slovíček
+            if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf/)) {
                rating = 2.0;
             }
 
