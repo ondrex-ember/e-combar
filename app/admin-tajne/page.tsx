@@ -236,28 +236,47 @@ const handleForceScrape = async (ds: any) => {
           }
         });
       }
-      else if (sourceName.includes('trusted')) {
-        // Jasoň nyní hledá více variant oddělovačů (i ověřený nákup atd.)
-        const blocks = rawText.split(/Community member|Člen komunity|Ověřený nákup|Verified/i);
-        if (blocks.length > 0) blocks.shift(); // Zahodíme první hlavičku
+      else if (sourceName.includes('trustpilot')) {
+        // 1. Rozsekáme text na jednotlivé recenze
+        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z|•\s*\n\s*\d+\s*review/i);
+        if (blocks.length > 0) blocks.shift(); // Zahodíme hlavičku
 
-        blocks.forEach(block => {
-          const reviewOnly = block.split(/Odpověď od|Reply from|Užitečné|Helpful/i)[0];
-          if (!reviewOnly.trim() || reviewOnly.length < 20) return;
+        blocks.forEach((block) => {
+          // 2. CHIRURGICKÝ ŘEZ: Nemilosrdně odřízneme odpověď obchodníka (AJ, CZ, DE)
+          // Vše od "Reply from" dál se prostě zahodí.
+          const customerPart = block.split(/Reply from|Odpověď od|Antwort von/i)[0];
+
+          // 3. Rozdělíme čistou zákaznickou část na řádky a vyfiltrujeme balast
+          const lines = customerPart.split('\n')
+            .map(l => l.trim())
+            .filter(l => 
+              l.length > 3 && // Ignorujeme prázdné nebo miniaturní řádky
+              !l.toLowerCase().includes('useful') &&
+              !l.toLowerCase().includes('share') &&
+              !l.match(/^(rated \d out of \d stars|hodnoceno \d z \d|bewertet mit \d von \d)/i) && // Hodnocení
+              !l.match(/^\d+ (hours|days|day|minutes|months|years) ago/i) && // Anglický čas
+              !l.match(/^(vor \d+ stunden|vor \d+ tagen|vor einem tag)/i) && // Německý čas
+              !l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}/i) // Datum
+            );
           
-          let cleanText = reviewOnly.replace(/^(\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|před\s+\d+\s+(dny|hodinami|minutami))\s*/i, '').trim();
-          if (cleanText.length < 10) return;
-          
-          let rating = 5.0;
-          const txtLower = cleanText.toLowerCase();
-          
-          if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit/)) {
-             rating = 2.0;
+          if (lines.length > 0) {
+            // 4. Zákazník mohl psát do odstavců (např. nadpis + text). 
+            // Nesnažíme se hledat nejdelší řádek, prostě všechny čisté řádky spojíme do jedné věty.
+            const snippet = lines.join(' ');
+            
+            if (snippet.length > 10) {
+              let rating = 4.0; 
+              const txtLower = snippet.toLowerCase();
+              
+              // Analýza sentimentu vč. němčiny
+              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler/)) {
+                 rating = 2.0;
+              }
+
+              if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+              else finalReviews.push({ rating, pros: [], cons: [snippet] });
+            }
           }
-
-          // Žádné ořezávání textu! Bereme celou recenzi.
-          if (rating >= 4.0) finalReviews.push({ rating, pros: [cleanText], cons: [] });
-          else finalReviews.push({ rating, pros: [], cons: [cleanText] });
         });
       }
       else if (sourceName.includes('trustpilot')) {
