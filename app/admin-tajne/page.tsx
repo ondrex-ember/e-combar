@@ -320,7 +320,7 @@ const handleForceScrape = async (ds: any) => {
     }
   }
 
-  // --- ZPRACOVÁNÍ A ULOŽENÍ ---
+// --- ZPRACOVÁNÍ A ULOŽENÍ ---
   const handleProcess = async () => {
     try {
       if (!selectedEshop) throw new Error("Vyber e-shop!")
@@ -347,32 +347,60 @@ const handleForceScrape = async (ds: any) => {
       reviews.forEach((rev: any) => {
         const plusy = rev.positives || rev.pros || [];
         const minusy = rev.negatives || rev.cons || [];
-        plusy.forEach((p: string) => { prosCounter[p] = (prosCounter[p] || 0) + 1 })
-        minusy.forEach((c: string) => { consCounter[c] = (consCounter[c] || 0) + 1 })
+        plusy.forEach((p: string) => { if(p) prosCounter[p] = (prosCounter[p] || 0) + 1 })
+        minusy.forEach((c: string) => { if(c) consCounter[c] = (consCounter[c] || 0) + 1 })
       });
 
       const topPros = Object.entries(prosCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
       const topCons = Object.entries(consCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
 
-      const { error } = await supabase.from('evaluations').insert({
+      // 1. ZKONTROLUJEME, JESTLI UŽ PRO TENTO E-SHOP A ZDROJ MÁME DATA
+      const { data: existingData } = await supabase
+        .from('evaluations')
+        .select('id')
+        .eq('eshop_id', parseInt(selectedEshop))
+        .eq('source_name', selectedAggregator)
+        .single(); // Hledáme jeden konkrétní řádek
+
+      // 2. PŘIPRAVÍME NÁKLAD (včetně čerstvého časového razítka!)
+      const payload = {
         eshop_id: parseInt(selectedEshop),
         score: parseFloat(aiScore),
         top_pros: topPros.length > 0 ? topPros : ['Spokojenost'],
         top_cons: topCons.length > 0 ? topCons : ['Bez negativ'],
         source_name: selectedAggregator,
         source_url: sourceUrl,
-        reviews_count: reviews.length 
-      })
+        reviews_count: reviews.length,
+        // Tady je ten slíbený timestamp pro váš frontend:
+        created_at: new Date().toISOString() 
+      };
+
+      let error;
+
+      // 3. CHYTRÉ ULOŽENÍ (UPSERT)
+      if (existingData) {
+        // Záznam existuje -> Přepíšeme ho novými daty a novým časem (UPDATE)
+        const { error: updateError } = await supabase
+          .from('evaluations')
+          .update(payload)
+          .eq('id', existingData.id);
+        error = updateError;
+      } else {
+        // Záznam neexistuje -> Vložíme jako nový (INSERT)
+        const { error: insertError } = await supabase
+          .from('evaluations')
+          .insert([payload]);
+        error = insertError;
+      }
 
       if (error) throw error
-      setStatus(`✅ Uloženo pod zdrojem: ${selectedAggregator}`)
+      setStatus(`✅ Uloženo/Aktualizováno pod zdrojem: ${selectedAggregator}`)
       setJsonInput('')
       setSourceUrl('') 
     } catch (err: any) {
       setStatus(`❌ ${err.message}`)
     }
   }
-
   const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
     isDark ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
   }`
