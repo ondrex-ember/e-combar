@@ -49,18 +49,27 @@ export async function POST(req: Request) {
       return NextResponse.json({ error: "Nebyla přijata žádná data s recenzemi." }, { status: 400 })
     }
 
-    // Matematické zpracování sentimentu
+  // Matematické zpracování sentimentu (Skóre zůstává)
     const totalStars = reviews.reduce((sum: number, rev: any) => sum + (parseFloat(rev.rating) || 0), 0)
     const aiScore = ((totalStars / reviews.length) * 2).toFixed(1)
 
-    const prosCounter: any = {}; const consCounter: any = {}
+    // --- DEEP CODING: MECHANIKA BUBLIN PRO GAS ---
+    const prosTexts: string[] = []
+    const consTexts: string[] = []
+
     reviews.forEach((rev: any) => {
-      (rev.pros || []).forEach((p: string) => { if(p) prosCounter[p] = (prosCounter[p] || 0) + 1 });
-      (rev.cons || []).forEach((c: string) => { if(c) consCounter[c] = (consCounter[c] || 0) + 1 });
+      // Projdeme všechny texty, co nám Golem poslal, a pokud jsou to smysluplné věty (>10 znaků), uložíme je.
+      (rev.pros || []).forEach((p: string) => { 
+        if (p && p.trim().length > 10) prosTexts.push(p.trim()) 
+      });
+      (rev.cons || []).forEach((c: string) => { 
+        if (c && c.trim().length > 10) consTexts.push(c.trim()) 
+      });
     })
 
-    const topPros = Object.entries(prosCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
-    const topCons = Object.entries(consCounter).sort((a: any, b: any) => b[1] - a[1]).slice(0, 3).map(i => i[0])
+    // Žádné složité počítání frekvence, prostě vezmeme první 3 plnohodnotné texty
+    const topPros = prosTexts.slice(0, 3)
+    const topCons = consTexts.slice(0, 3)
 
     // Uložení do Supabase
     const { error } = await supabase.from('evaluations').insert({
