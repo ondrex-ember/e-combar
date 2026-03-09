@@ -178,7 +178,7 @@ const handleForceScrape = async (ds: any) => {
     }
   }
 
-// --- CHYTRÝ KONVERTOR (JASOŇ v3.2) ---
+// --- CHYTRÝ KONVERTOR (JASOŇ v4.0 - EUROMASTER) ---
   const handleAutoConvert = () => {
     try {
       if (!rawText) throw new Error("Vlož nejprve zkopírovaný text!");
@@ -186,6 +186,27 @@ const handleForceScrape = async (ds: any) => {
       
       const sourceName = selectedAggregator.toLowerCase();
       const finalReviews: any[] = [];
+
+      // MEGA-SLOVNÍKY PRO 20 JAZYKŮ (CZ, EN, DE, FR, ES, IT, SK, PL, HU, SWE, FI, NO, DK, NL, RO, HR, SL, PT, GA, BG)
+      
+      // 1. Konec recenze (Nahlásit / Report)
+      const rxReport = /Melden|Report|Nahlásit|Zgłoś|Signaler|Denunciar|Reportar|Segnala|Rapporteren|Jelentés|Raportează|Anmäl|Rapporter|Ilmoita|Prijavi|Докладвай|Сигнал|Tuairisc/i;
+      
+      // 2. Začátek textu (Ověřeno / Verified)
+      const rxVerified = /Verifiziert|Ověřeno|Overené|Verified|Zweryfikowane|Vérifié|Verificado|Verificato|Geverifieerd|Igazolt|Ellenőrzött|Verificat|Verifierad|Verifisert|Bekræftet|Vahvistettu|Potvrđeno|Preverjeno|Потвърдена|Fíoraithe/i;
+      
+      // 3. Odpověď obchodu (Reply from)
+      const rxReply = /Odpověď od|Odpoveď od|Reply from|Antwort von|Odpowiedź|Réponse|Respuesta|Risposta|Antwoord|Resposta|Răspuns|Válasz|Svar|Vastaus|Odgovor|Отговор/i;
+      
+      // 4. Balastní tlačítka na webu (Užitečné / Zobrazit více)
+      const rxBallast = /hilfreich|mehr anzeigen|useful|show more|pomocny|pokaż więcej|utile|útil|nuttig|hasznos|folositor|användbar|nyttig|hyödyllinen|korisno|lire la suite|leer más|leggi di più|lees meer|tovább|vezi mai|visa mer|vis mer|näytä lisää|prikaži|вижте|užitečn|zobrazit/i;
+      
+      // 5. Evropské nadávky a stížnosti (Sentiment 2.0)
+      const rxNegative = /poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|mauvais|pire|cassé|roto|malo|pessimo|rotto|slecht|kapot|rossz|hibás|prost|stricat|dårlig|trasig|huono|rikki|loše|slabo|лошо|счупен/i;
+
+      // 6. Trustpilot specifikum (Datum zkušenosti / Hodnocení)
+      const rxTpDate = /Date of experience|Datum zkušenosti|Zkušenost z|Date de|Fecha de|Data dell|Datum van|Data dośw|Data da|Data exp|Tapasztalat|Oplevelses|Erfarenhets|Opplevelses|Kokemuksen|Datum iskus|Дата на/i;
+      const rxTpReviewWord = /review|bewertung|recenze|opini|avis|opinión|recensione|beoordeling|értékelés|recenzie|omdöme|anmeldelse|arvostelu|recenzij|отзив/i;
 
       if (sourceName.includes('heureka')) {
         let cleanText = rawText.replace(/Zobrazit další recenze[\s\S]*/i, '');
@@ -201,8 +222,7 @@ const handleForceScrape = async (ds: any) => {
           const validTextLines: string[] = [];
 
           lines.forEach(line => {
-            const lower = line.toLowerCase();
-            if (lower.startsWith('reakce obchodu')) inReaction = true;
+            if (line.match(rxReply)) inReaction = true;
             if (inReaction) return;
 
             const pctMatch = line.match(/^(\d{1,3})\s*%$/);
@@ -213,14 +233,14 @@ const handleForceScrape = async (ds: any) => {
               return; 
             }
 
-            if (lower.startsWith('přidáno') || line.match(/^\d{1,2}\.\s*\d{1,2}\./)) {
+            if (line.toLowerCase().startsWith('přidáno') || line.match(/^\d{1,2}\.\s*\d{1,2}\./)) {
               contentStarted = true; 
               return;
             }
 
-            if (lower.includes('doporučuje obchod') || lower.startsWith('zboží dorazilo')) return; 
+            if (line.toLowerCase().includes('doporučuje obchod') || line.toLowerCase().startsWith('zboží dorazilo')) return; 
             if (!contentStarted) return;
-            if (line.length > 1 && lower !== 'nic' && lower !== 'nevím' && lower !== 'žádná.') {
+            if (line.length > 1 && line.toLowerCase() !== 'nic' && line.toLowerCase() !== 'nevím' && line.toLowerCase() !== 'žádná.') {
               validTextLines.push(line);
             }
           });
@@ -228,7 +248,7 @@ const handleForceScrape = async (ds: any) => {
           if (validTextLines.length > 0) {
             if (!isRatingSet) {
                const txtLower = validTextLines.join(' ').toLowerCase();
-               if (txtLower.match(/nedoporučuji|zklamání|příšern|špatn|nikdy|odpad|reklamace|vadn|rozbit|zbytečn|horší|hrůz/)) rating = 1.0;
+               if (txtLower.match(rxNegative)) rating = 1.0;
                else if (txtLower.match(/doporučuji|spokojen|pochvala|skvěl|super|rychl|dík|výborn/)) rating = 5.0;
             }
             if (rating >= 3.5) finalReviews.push({ rating, pros: validTextLines, cons: [] });
@@ -237,42 +257,25 @@ const handleForceScrape = async (ds: any) => {
         });
       }
       else if (sourceName.includes('trusted')) {
-        // NOVÁ LOGIKA PRO TRUSTED SHOPS:
-        // Text z CEWE.de je rozbitý do bloků, které VŽDY končí "Melden" (Nahlásit). 
-        // Budeme tedy text sekat odzadu - podle slova Melden/Report/Nahlásit.
-        const blocks = rawText.split(/Melden|Report|Nahlásit/i);
+        // TS EUROMASTER
+        const blocks = rawText.split(rxReport);
         
         blocks.forEach(block => {
-          // Odstraníme z bloku vše, co je před slovem "Verifiziert" nebo "Ověřeno"
-          const verifiedSplit = block.split(/Verifiziert|Ověřeno|Verified/i);
+          const verifiedSplit = block.split(rxVerified);
           
           if (verifiedSplit.length > 1) {
-            // Text recenze je vždy to, co následuje za slovem "Verifiziert"
             let rawReview = verifiedSplit[1];
+            rawReview = rawReview.split(rxReply)[0]; // Useknutí reakce
             
-            // Odřízneme odpověď obchodu, pokud tam je
-            rawReview = rawReview.split(/Odpověď od|Reply from|Antwort von/i)[0];
-            
-            // Vyčistíme balast a spojíme to zpět do věty
             const lines = rawReview.split('\n')
               .map(l => l.trim())
-              .filter(l => 
-                l.length > 3 &&
-                !l.toLowerCase().includes('hilfreich') &&
-                !l.toLowerCase().includes('mehr anzeigen') &&
-                !l.toLowerCase().includes('useful') &&
-                !l.toLowerCase().includes('show more')
-              );
+              .filter(l => l.length > 3 && !l.match(rxBallast));
 
             const snippet = lines.join(' ').trim();
             
             if (snippet.length > 10) {
-              let rating = 5.0; // TS dává většinou kladné, sentiment to případně sníží
-              const txtLower = snippet.toLowerCase();
-              
-              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme/)) {
-                 rating = 2.0;
-              }
+              let rating = 5.0; 
+              if (snippet.toLowerCase().match(rxNegative)) rating = 2.0;
 
               if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
               else finalReviews.push({ rating, pros: [], cons: [snippet] });
@@ -281,21 +284,23 @@ const handleForceScrape = async (ds: any) => {
         });
       }
       else if (sourceName.includes('trustpilot')) {
-        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z|•\s*\n\s*\d+\s*review/i);
-        if (blocks.length > 0) blocks.shift(); 
+        // TP EUROMASTER (hledá "Datum zkušenosti" ve 20 jazycích NEBO "• 1 review" ve 20 jazycích)
+        const blockRegex = new RegExp(`(${rxTpDate.source}|•\\s*\\n\\s*\\d+\\s*${rxTpReviewWord.source})`, 'i');
+        const blocks = rawText.split(blockRegex);
+        
+        // Zde jen projdeme bloky, regex split zachová i oddělovače, takže to vezmeme po krocích
+        const cleanBlocks = blocks.filter(b => b && b.length > 20 && !b.match(rxTpDate) && !b.match(rxTpReviewWord));
 
-        blocks.forEach((block) => {
-          const customerPart = block.split(/Reply from|Odpověď od|Antwort von/i)[0];
+        cleanBlocks.forEach((block) => {
+          const customerPart = block.split(rxReply)[0];
 
           const lines = customerPart.split('\n')
             .map(l => l.trim())
             .filter(l => 
               l.length > 3 && 
-              !l.toLowerCase().includes('useful') &&
-              !l.toLowerCase().includes('share') &&
-              !l.match(/^(rated \d out of \d stars|hodnoceno \d z \d|bewertet mit \d von \d)/i) && 
-              !l.match(/^\d+ (hours|days|day|minutes|months|years) ago/i) && 
-              !l.match(/^(vor \d+ stunden|vor \d+ tagen|vor einem tag)/i) && 
+              !l.match(rxBallast) &&
+              !l.match(/^(rated \d out of \d|hodnoceno \d z \d|bewertet mit \d von \d)/i) && 
+              !l.match(/^\d+ (hours|days|day|minutes|months|years|stunden|tagen)/i) && 
               !l.match(/^(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\s+\d{1,2},\s+\d{4}/i) 
             );
           
@@ -304,11 +309,7 @@ const handleForceScrape = async (ds: any) => {
             
             if (snippet.length > 10) {
               let rating = 4.0; 
-              const txtLower = snippet.toLowerCase();
-              
-              if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler/)) {
-                 rating = 2.0;
-              }
+              if (snippet.toLowerCase().match(rxNegative)) rating = 2.0;
 
               if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
               else finalReviews.push({ rating, pros: [], cons: [snippet] });
