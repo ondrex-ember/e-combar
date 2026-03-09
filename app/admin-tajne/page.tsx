@@ -128,10 +128,13 @@ export default function AdminPage() {
     fetchData()
   }
 
-  const handleForceScrape = async (ds: any) => {
-    if (!ds.source_url || !ds.eshop_id || !ds.aggregator_name) return
+const handleForceScrape = async (ds: any) => {
+    if (!ds.source_url || !ds.eshop_id || !ds.aggregator_name) {
+      setStatus('❌ Datovodu chybí parametry pro těžbu.')
+      return
+    }
     
-    setStatus(`⚡ Odpaluji bleskovou těžbu pro ${ds.aggregator_name}...`)
+    setStatus(`⚡ Odpaluji těžbu pro ${ds.aggregator_name}...`)
     
     try {
       const res = await fetch('/api/admin-scrape', {
@@ -150,11 +153,10 @@ export default function AdminPage() {
         setStatus(`❌ Chyba těžby: ${data.error}`)
       } else {
         setStatus(`✅ Úspěch! Vytěženo ${data.count} recenzí. Nové AI skóre: ${data.score}`)
-        // Volitelně můžeme po úspěchu i refreshnout data v dashboardu, 
-        // ale pro admina stačí tato zpráva.
+        fetchData() // Refreshneme seznam, aby se projevily změny
       }
     } catch (err) {
-      setStatus("❌ Kritická chyba při komunikaci s motorem.")
+      setStatus("❌ Kritická chyba při spojení s těžebním motorem.")
     }
   }
 
@@ -176,7 +178,7 @@ export default function AdminPage() {
     }
   }
 
-  // --- CHYTRÝ KONVERTOR (JASOŇ v3.0) ---
+  // --- CHYTRÝ KONVERTOR (JASOŇ v3.1) ---
   const handleAutoConvert = () => {
     try {
       if (!rawText) throw new Error("Vlož nejprve zkopírovaný text!");
@@ -235,16 +237,16 @@ export default function AdminPage() {
         });
       }
       else if (sourceName.includes('trusted')) {
-        const blocks = rawText.split(/Community member|Člen komunity/i);
+        // Jasoň nyní hledá více variant oddělovačů (i ověřený nákup atd.)
+        const blocks = rawText.split(/Community member|Člen komunity|Ověřený nákup|Verified/i);
+        if (blocks.length > 0) blocks.shift(); // Zahodíme první hlavičku
+
         blocks.forEach(block => {
-          const reviewOnly = block.split(/Odpověď od|Reply from/i)[0];
+          const reviewOnly = block.split(/Odpověď od|Reply from|Užitečné|Helpful/i)[0];
           if (!reviewOnly.trim() || reviewOnly.length < 20) return;
           
-          let cleanText = reviewOnly.split(/Helpful|Report|Show more|Užitečné|Nahlásit/i)[0].trim();
-          cleanText = cleanText.replace(/Verified|Ověřeno/i, '').trim();
-          cleanText = cleanText.replace(/^(\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|před\s+\d+\s+(dny|hodinami|minutami))\s*/i, '').trim();
-          
-          if (cleanText.length < 5) return;
+          let cleanText = reviewOnly.replace(/^(\d{1,2}\.\s*\d{1,2}\.\s*\d{4}|před\s+\d+\s+(dny|hodinami|minutami))\s*/i, '').trim();
+          if (cleanText.length < 10) return;
           
           let rating = 5.0;
           const txtLower = cleanText.toLowerCase();
@@ -253,18 +255,35 @@ export default function AdminPage() {
              rating = 2.0;
           }
 
-          const finalSnippet = cleanText.replace(/^\n+/, '').substring(0, 100).trim() + (cleanText.length > 100 ? '...' : '');
-          if (rating >= 4.0) finalReviews.push({ rating, pros: [finalSnippet], cons: [] });
-          else finalReviews.push({ rating, pros: [], cons: [finalSnippet] });
+          // Žádné ořezávání textu! Bereme celou recenzi.
+          if (rating >= 4.0) finalReviews.push({ rating, pros: [cleanText], cons: [] });
+          else finalReviews.push({ rating, pros: [], cons: [cleanText] });
         });
       }
       else if (sourceName.includes('trustpilot')) {
-        const blocks = rawText.split(/Date of experience:/i);
-        blocks.slice(0, -1).forEach((block) => {
-          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 5);
+        // Jasoň bere CZ i EN verzi a chytře hledá nejdelší text (samotnou recenzi)
+        const blocks = rawText.split(/Date of experience:|Datum zkušenosti:|Zkušenost z/i);
+        if (blocks.length > 0) blocks.shift(); // Zahodíme hlavičku
+
+        blocks.forEach((block) => {
+          // Rozdělíme na řádky a vezmeme jen ty, které mají smysl
+          const lines = block.split('\n').map(l => l.trim()).filter(l => l.length > 15);
+          
           if (lines.length > 0) {
-            const snippet = lines[lines.length - 1];
-            finalReviews.push({ rating: 4.0, pros: [snippet.substring(0, 80)], cons: [] });
+            // Nejdelší řádek v bloku je s největší pravděpodobností text recenze!
+            const snippet = lines.reduce((a, b) => a.length > b.length ? a : b, "");
+            
+            let rating = 4.0; 
+            const txtLower = snippet.toLowerCase();
+            
+            // Jednoduchá analýza sentimentu
+            if (txtLower.match(/poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit/)) {
+               rating = 2.0;
+            }
+
+            // Opět bez ořezávání znaků
+            if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+            else finalReviews.push({ rating, pros: [], cons: [snippet] });
           }
         });
       }
