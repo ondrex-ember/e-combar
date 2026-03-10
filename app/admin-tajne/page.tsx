@@ -387,26 +387,26 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
 
 
 // ==========================================
-      // ZDROJ 1: GOOGLE PLAY STORE (EURO MASTER v4.9)
+      // ZDROJ 1: GOOGLE PLAY STORE (EURO MASTER v4.10)
       // ==========================================
       else if (sourceName.includes('play')) {
-        // Univerzální oddělovač (užitečné, helpful, hilfreich, utile, przydatna, nuttig...)
-        const rxPlaySplitter = /(Považujete.*užitečný\?|Bolo.*užitočné\?|Was this helpful\?|Fanden.*hilfreich\?|trouvé.*utile\?|resultado.*útil\?|stato.*utile\?|opinia.*przydatna\?|dit.*nuttig\?)/i;
+        // Univerzální oddělovač rozšířen o maďarštinu (Hasznosnak találtad?)
+        const rxPlaySplitter = /(Považujete.*užitečný\?|Bolo.*užitočné\?|Was this helpful\?|Fanden.*hilfreich\?|trouvé.*utile\?|resultado.*útil\?|stato.*utile\?|opinia.*przydatna\?|dit.*nuttig\?|Hasznosnak találtad\?)/i;
         
-        // JS split se závorkou v regexu vrátí i samotný oddělovač, ten pak vyfiltrujeme
         const blocks = rawText.split(rxPlaySplitter);
         
-        // Univerzální datum (chytí "13. prosince 2025", "13 December 2025", "13 décembre 2025" i "December 13, 2025")
-        const rxPlayDate = /^(\d{1,2}\.?\s+[a-zA-Záčďéěíňóřšťúůýžäöüßôĺľŕćęłńśźżáéíóúàèìòùâêîôû]+\s+\d{4}|[a-zA-Záčďéěíňóřšťúůýžäöüßôĺľŕćęłńśźżáéíóúàèìòùâêîôû]+\s+\d{1,2},?\s+\d{4})$/i;
+        // UPGRADOVANÝ DATUMOVÝ CHAMELEON: 
+        // 1. Klasický formát (13. prosince 2025 nebo December 13, 2025)
+        // 2. HU / Asijský formát (2026. február 21. vagy 2025. 12. 31.)
+        const rxPlayDate = /^(\d{1,2}\.?\s+[a-zA-Záčďéěíňóřšťúůýžäöüßôĺľŕćęłńśźżáéíóúàèìòùâêîôû]+\s+\d{4}|[a-zA-Záčďéěíňóřšťúůýžäöüßôĺľŕćęłńśźżáéíóúàèìòùâêîôû]+\s+\d{1,2},?\s+\d{4}|\d{4}\.?\s+[a-zA-Záčďéěíňóřšťúůýžäöüßôĺľŕćęłńśźżáéíóúàèìòùâêîôû]+\s+\d{1,2}\.?|\d{4}\.\s+\d{1,2}\.\s+\d{1,2}\.?)$/i;
         
-        // Evropské IT nadávky
-        const rxAppNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|padá|seká|nefunkční|nejde|chyb|nelze|ztráta|nepoužiteln|katastrofa|opruz|zasekne|děs|mrzne|pomaly|ťažšie|zavádzajúci|problém|nefunguje|škoda/i;
+        // Evropské IT nadávky + HU (lefagy, hiba, akadozik, lassú, használhatatlan, rossz, szar, tortúra, okádék, borzalmas, csalódott)
+        const rxAppNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|padá|seká|nefunkční|nejde|chyb|nelze|ztráta|nepoužiteln|katastrofa|opruz|zasekne|děs|mrzne|pomaly|ťažšie|zavádzajúci|problém|nefunguje|škoda|lefagy|hiba|akadozik|lassú|használhatatlan|rossz|szar|tortúra|okádék|borzalmas|csalódott|nem működött|sikertelen/i;
 
-        // Balast lajků (odstraníme řádky obsahující čísla a slova jako lidi, osoby, people, personen...)
-        const rxLikes = /^\d+\s+(lid|člověk|osob|people|person|utilisateurs|usuarios|utenti|gebruikers|osób)/i;
+        // Balast lajků (odstraníme řádky obsahující čísla a slova jako személy, ember, lid, osob...)
+        const rxLikes = /^\d+\s+(lid|člověk|osob|people|person|utilisateurs|usuarios|utenti|gebruikers|osób|személy|ember)/i;
 
         blocks.forEach(block => {
-          // Ignorujeme samotné rozdělovací věty
           if (block.match(rxPlaySplitter)) return;
 
           const lines = block.split('\n')
@@ -424,7 +424,9 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
             const snippet = lines.slice(lastDateIndex + 1).join(' ');
             if (snippet.length > 5) {
               let rating = 5.0; 
+              // Speciální detekce IT nadávek pro sražení na 1.5 hvězdy
               if (snippet.toLowerCase().match(rxAppNegative)) rating = 1.5; 
+              
               if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
               else finalReviews.push({ rating, pros: [], cons: [snippet] });
             }
