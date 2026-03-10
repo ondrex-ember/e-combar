@@ -383,6 +383,44 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           }
         });
       }
+
+      // --- TADY ZAČÍNÁ NOVÝ BLOK PRO GOOGLE PLAY ---
+      else if (sourceName.includes('google') || sourceName.includes('play')) {
+        const blocks = rawText.split(/Považujete tento obsah za užitečný\?/i);
+        const rxPlayDate = /^\d{1,2}\.\s+(ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince|january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}$/i;
+        const rxAppNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|padá|seká|nefunkční|nejde|chyb|nelze|ztráta|nepoužiteln|katastrofa|opruz|zasekne|děs/i;
+
+        blocks.forEach(block => {
+          const lines = block.split('\n')
+            .map(l => l.trim())
+            .filter(l => l !== '' && !l.match(/\d+\s+lid[í|é]\s+si\s+myslí/i) && !l.match(/\d+\s+člověk\s+si\s+myslí/i));
+
+          if (lines.length < 2) return;
+
+          let lastDateIndex = -1;
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].match(rxPlayDate)) {
+              lastDateIndex = i;
+              break;
+            }
+          }
+
+          if (lastDateIndex !== -1 && lastDateIndex < lines.length - 1) {
+            const snippet = lines.slice(lastDateIndex + 1).join(' ');
+            
+            if (snippet.length > 5) {
+              let rating = 5.0; 
+              
+              if (snippet.toLowerCase().match(rxAppNegative)) {
+                 rating = 1.5; 
+              }
+
+              if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+              else finalReviews.push({ rating, pros: [], cons: [snippet] });
+            }
+          }
+        });
+      }
       else {
         throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser nebo ho Jason nepoznává.`);
       }
