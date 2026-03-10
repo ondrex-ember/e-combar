@@ -434,58 +434,57 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         });
       }
         
-      // ==========================================
-      // ZDROJ 2 & 3: GOOGLE REVIEWS + GOOGLE MAPS (v4.11 Hvězdný Těžař & Časový Buldozer)
+    // ==========================================
+      // ZDROJ 2 & 3: GOOGLE REVIEWS + GOOGLE MAPS (v4.12 Hvězdný Těžař & Časový Buldozer)
       // ==========================================
       else if (sourceName.includes('google') || sourceName.includes('maps') || sourceName.includes('mapy')) {
         const cleanText = rawText.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g, '');
         const lines = cleanText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
-        // Detekce, zda text obsahuje viditelné hvězdičky ve formátu X/5 (nový formát vyhledávání)
-        const hasVisibleRatings = lines.some(l => l.match(/^[1-5]\/5$/));
+        // Změkčená detekce hvězdiček: hledá X/5 kdekoliv na řádku (ignoruje celkové skóre jako 4,8/5)
+        const hasVisibleRatings = lines.some(l => l.match(/(?:^|\s)[1-5]\s*\/\s*5(?:$|\s)/));
 
         if (hasVisibleRatings) {
-          // --- VĚTEV A: HVĚZDNÝ TĚŽAŘ (Formát z Cewe.hu) ---
-          
+          // --- VĚTEV A: HVĚZDNÝ TĚŽAŘ ---
           const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila|lefagy|hiba|akadozik|lassú|használhatatlan|rossz|szar|tortúra|okádék|borzalmas|csalódott|nem működött|sikertelen/i;
           
-          let currentRating = 5.0;
+          let currentRating = -1; // -1 znamená: "Zatím jsem nenašel prvního zákazníka, všechno ignoruj"
           let currentTextLines: string[] = [];
           
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             
-            // 1. Detekce hodnocení (např. "1/5" nebo "5/5")
-            const ratingMatch = line.match(/^([1-5])\/5$/);
+            // 1. Detekce přesného hodnocení (např. "1/5")
+            const ratingMatch = line.match(/(?:^|\s)([1-5])\s*\/\s*5(?:$|\s)/);
             if (ratingMatch) {
-              // Pokud už máme nasbíraný text z minulé recenze, uložíme ho!
-              if (currentTextLines.length > 0) {
-                // Odstřihneme jméno dalšího uživatele a štítek "Zdroj recenze" z konce bloku
+              // Uložíme předchozí recenzi (pokud už nějakou máme)
+              if (currentRating !== -1 && currentTextLines.length > 0) {
                 while (currentTextLines.length > 0 && currentTextLines[currentTextLines.length - 1].match(/Zdroj recenze/i)) {
-                   currentTextLines.pop(); // Odstraní "Zdroj recenze: Google"
-                   if (currentTextLines.length > 0) currentTextLines.pop(); // Odstraní jméno nad tím
+                   currentTextLines.pop(); 
+                   if (currentTextLines.length > 0) currentTextLines.pop(); 
                 }
                 
-                // Spojíme text a usekneme cokoliv, co začíná třemi tečkami (nebo …) a slovem "Více" (ve všech jazycích)
                 const snippet = currentTextLines.join(' ').replace(/(?:\.{3}|…)\s*(Více|More|Több|Mehr).*$/i, '').trim();
                 
                 if (snippet.length > 3) {
-                  // Výchozí rating máme z čísla, ale nadávky to mohou ještě srazit
                   let finalRating = currentRating;
                   if (finalRating >= 3.0 && snippet.toLowerCase().match(rxGoogleNegative)) finalRating = 1.5; 
 
                   if (finalRating >= 4.0) finalReviews.push({ rating: finalRating, pros: [snippet], cons: [] });
                   else finalReviews.push({ rating: finalRating, pros: [], cons: [snippet] });
                 }
-                currentTextLines = [];
               }
               
-              currentRating = parseFloat(ratingMatch[1]); // Nastavíme nové hodnocení
-              continue; // Přeskočíme řádek s číslem
+              currentRating = parseFloat(ratingMatch[1]); // Uložíme skutečné hvězdičky!
+              currentTextLines = [];
+              continue; 
             }
 
+            // Pokud jsme ještě nenarazili na první 1/5, 5/5 atd., ignorujeme hlavičku (4,8/5, Přidat recenzi...)
+            if (currentRating === -1) continue;
+
             // 2. Přeskočíme balastní řádky
-            if (line.match(/^·\s+(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)/i) || line.match(/^(Nové|New|Neu)$/i) || line.match(/Zdroj recenze: Google/i)) {
+            if (line.match(/^·\s+(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)/i) || line.match(/^(Nové|New|Neu)$/i) || line.match(/Zdroj recenze/i)) {
               continue;
             }
 
@@ -493,9 +492,8 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
             currentTextLines.push(line);
           }
           
-          // Zpracování úplně poslední recenze
-          if (currentTextLines.length > 0) {
-            // U poslední recenze už není na konci přilepené další jméno, jen odřízneme "Více"
+          // Zpracování ÚPLNĚ POSLEDNÍ recenze v seznamu
+          if (currentRating !== -1 && currentTextLines.length > 0) {
             const snippet = currentTextLines.join(' ').replace(/(?:\.{3}|…)\s*(Více|More|Több|Mehr).*$/i, '').trim();
             if (snippet.length > 3) {
               let finalRating = currentRating;
@@ -506,7 +504,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           }
 
         } else {
-          // --- VĚTEV B: ČASOVÝ BULDOZER (Starý formát bez hvězdiček, např. Albumo) ---
+          // --- VĚTEV B: ČASOVÝ BULDOZER (Formát bez hvězdiček) ---
           
           const timeUnits = "rok|let|měsíc|mesic|týd|tyd|dn|den|dny|hodin|minut|month|day|year|week|hour|jahr|monat|tag|stund|jour|mois|an|semaine|año|mes|dia|hora|giorno|mese|anno|settimana|jaar|maand|week|dag|uur|månad|vecka|timme|vuosi|kuukausi|viikko|päivä|tunti|godin|mjesec|tjedan|dan|sat|luna|zi|ora";
           const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante|Upraveno";
@@ -543,7 +541,6 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
                if (chunk.length > 0) chunk.pop();
             }
 
-            // APLIKOVÁNA OPRAVA PRO ZÁKAZ "Více" I ZDE!
             const snippet = chunk.join(' ').replace(/(?:\.{3}|…)\s*(Více|More|Több|Mehr).*$/i, '').trim();
             
             if (snippet.length > 5) {
