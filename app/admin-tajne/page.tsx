@@ -423,66 +423,79 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       }
 
 else if (sourceName.includes('google') && !sourceName.includes('play')) {
-        // GOOGLE REVIEWS SEKÁČEK: Precizní indexace podle časových značek
-        const lines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
+        // GOOGLE REVIEWS SEKÁČEK v4.7: Lineární stavový automat (Neprůstřelný tank)
+        const cleanLines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
-        // Hledáme řádky označující čas (např. "před 2 měsíci" nebo "Upraveno před rokem")
-        const rxTime = /^(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rokem|lety|měsícem|měsíci|týdnem|týdny|dnem|dny|hodinou|hodinami|minutou|minutami)$|^(?:\d+|a|an|one)\s+(hours|days|weeks|months|years)\s+ago$/i;
+        // Extrémně tolerantní, ale přesně ukotvený časový regex (CZ/EN)
+        const rxTime = /^((?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rok|let|měsíc|mesic|týd|tyd|dn|hodin|minut|month|day|year|week|hour)[a-zA-Zěščřžýáíéúů]*|(?:\d+|a|an|one)\s+(hours|days|weeks|months|years)\s+ago)$/i;
         
-        const rxStats = /(recenz|review|rezension|opini|avis|Místní průvodce|Local Guide|fotek|fotky)/i;
         const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila/i;
 
-        // 1. Najdeme všechny řádky, kde je čas
-        const timeIndices: number[] = [];
-        for (let i = 0; i < lines.length; i++) {
-          if (lines[i].match(rxTime)) timeIndices.push(i);
-        }
+        let currentReviewLines: string[] = [];
+        let started = false;
 
-        // Záchranné lano: Pokud to nenašlo čas, zkusíme volnější hledání (bez ukotvení na konec řádku)
-        if (timeIndices.length === 0) {
-           const rxTimeLoose = /^(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rokem|lety|měsícem|měsíci|týdnem|týdny|dnem|dny|hodinou|hodinami|minutou|minutami)/i;
-           for (let i = 0; i < lines.length; i++) {
-             if (lines[i].match(rxTimeLoose)) timeIndices.push(i);
-           }
-        }
+        for (let i = 0; i < cleanLines.length; i++) {
+          const line = cleanLines[i];
+          
+          if (line.match(rxTime)) {
+            // Našli jsme časovou značku (např. "před 2 měsíci").
+            if (started) {
+              // Zpracujeme to, co jsme nasbírali doteď (text recenze + jméno a statistika toho DALŠÍHO)
+              
+              // 1. Odstřihneme Google lajky z konce bloku
+              while (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/^🙏/)) {
+                currentReviewLines.pop();
+              }
 
-        // 2. Extrahujeme recenze mezi těmito značkami
-        for (let j = 0; j < timeIndices.length; j++) {
-          const startIdx = timeIndices[j] + 1; 
-          const endIdx = (j === timeIndices.length - 1) ? lines.length : timeIndices[j + 1];
+              // 2. Odstřihneme statistiku dalšího zákazníka (např. "1 recenze" nebo "Místní průvodce")
+              if (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/(recenz|review|rezension|opini|avis|průvodce|guide|fotek|fotky)/i)) {
+                currentReviewLines.pop();
+                
+                // 3. Odstřihneme jméno dalšího zákazníka (vždy řádek nad statistikou)
+                if (currentReviewLines.length > 0) {
+                  currentReviewLines.pop();
+                }
+              }
 
-          let reviewLines = lines.slice(startIdx, endIdx);
-
-          // a) Odstraníme Google Lajky (🙏) z konce bloku
-          while (reviewLines.length > 0 && reviewLines[reviewLines.length - 1].match(/^🙏/)) {
-            reviewLines.pop();
-          }
-
-          // b) Pokud to NENÍ poslední recenze, visí nám na konci bloku jméno a statistika DALŠÍHO člověka -> Odstřihnout!
-          if (j < timeIndices.length - 1) {
-            if (reviewLines.length > 0 && reviewLines[reviewLines.length - 1].match(rxStats)) {
-              reviewLines.pop(); // Odstřihne statistiku (např. "2 recenze")
-              if (reviewLines.length > 0) {
-                reviewLines.pop(); // Odstřihne jméno
+              // To, co zbylo, je absolutně čistý text!
+              const snippet = currentReviewLines.join(' ').replace(/\.+Více/gi, '').trim();
+              
+              if (snippet.length > 5) {
+                let rating = 5.0; 
+                if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
+                
+                if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+                else finalReviews.push({ rating, pros: [], cons: [snippet] });
               }
             }
+            
+            // Začínáme sbírat novou recenzi (vše pod tímto časem)
+            started = true;
+            currentReviewLines = [];
+          } else {
+            // Pokud už jsme přeskočili hlavičku, sbíráme řádky
+            if (started) {
+              currentReviewLines.push(line);
+            }
           }
+        }
 
-          // c) Vytvoříme finální text
-          const snippet = reviewLines.join(' ').replace(/\.+Více/gi, '').trim();
-
+        // --- Zpracování ÚPLNĚ POSLEDNÍ recenze (ta za sebou už nemá žádné další jméno) ---
+        if (started && currentReviewLines.length > 0) {
+          while (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/^🙏/)) {
+            currentReviewLines.pop();
+          }
+          
+          const snippet = currentReviewLines.join(' ').replace(/\.+Více/gi, '').trim();
           if (snippet.length > 5) {
             let rating = 5.0; 
-            if (snippet.toLowerCase().match(rxGoogleNegative)) {
-               rating = 1.5; 
-            }
-
+            if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
+            
             if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
             else finalReviews.push({ rating, pros: [], cons: [snippet] });
           }
         }
       }
-
         
       else {
         throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser nebo ho Jason nepoznává.`);
