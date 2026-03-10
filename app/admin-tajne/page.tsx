@@ -421,6 +421,73 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           }
         });
       }
+
+else if (sourceName.includes('google') && !sourceName.includes('play')) {
+        // GOOGLE REVIEWS / MAPS SEKÁČEK
+        const cleanLines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
+        
+        // Rozšířený Euro-slovník pro fyzické produkty a služby (když chybí hvězdičky)
+        const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta/i;
+
+        let currentReview: string[] = [];
+        let isFirstBlock = true;
+
+        for (let i = 0; i < cleanLines.length; i++) {
+          const line = cleanLines[i];
+          
+          // 1. Detekce hlavičky recenzenta (např. "2 recenze", "Místní průvodce")
+          if (line.match(/(?:^|\W)(\d+\s+(recenz|review|rezension|opini|avis)|Místní průvodce|Local Guide)(?:\W|$)/i)) {
+            if (currentReview.length > 0) {
+              currentReview.pop(); // Odstraníme jméno aktuálního recenzenta z konce předchozího textu
+              
+              if (isFirstBlock) {
+                // Vše před prvním recenzentem je jen hlavička Googlu, zahodíme
+                isFirstBlock = false;
+              } else {
+                const snippet = currentReview.join(' ').replace(/\.+Více/g, '').trim();
+                if (snippet.length > 10) {
+                  let rating = 5.0; 
+                  if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
+
+                  if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+                  else finalReviews.push({ rating, pros: [], cons: [snippet] });
+                }
+              }
+            }
+            currentReview = []; 
+            continue; 
+          }
+
+          // 2. Detekce času - přeskočíme
+          if (line.match(/^(Upraveno\s+)?(před|vor|ago|hace|il y a|temu|pred)\b/i) || line.match(/^(Upraveno\s+)?před\s+(rokem|měsícem|týdnem|dnem|hodinou|minutou)/i) || line.match(/\d+\s+(hours|days|weeks|months|years)\s+ago/i)) {
+            continue;
+          }
+
+          // 3. Detekce Google lajků (např. "🙏1" nebo "🙏 2") - přeskočíme
+          if (line.match(/^🙏\s*\d*/)) {
+            continue;
+          }
+
+          currentReview.push(line);
+        }
+
+        // Zpracování úplně poslední recenze v textu
+        if (currentReview.length > 0 && !isFirstBlock) {
+          const snippet = currentReview.join(' ').replace(/\.+Více/g, '').trim();
+          if (snippet.length > 10) {
+            let rating = 5.0; 
+            if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
+
+            if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+            else finalReviews.push({ rating, pros: [], cons: [snippet] });
+          }
+        }
+      }
+
+        
+
+
+        
       else {
         throw new Error(`Zdroj '${selectedAggregator}' nemá nastavený parser nebo ho Jason nepoznává.`);
       }
