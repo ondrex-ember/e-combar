@@ -384,58 +384,49 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         });
       }
 
-      // --- TADY ZAČÍNÁ NOVÝ BLOK PRO GOOGLE PLAY ---
-      else if (sourceName.includes('google') || sourceName.includes('play')) {
+
+        // ==========================================
+      // ZDROJ 1: GOOGLE PLAY STORE
+      // ==========================================
+      else if (sourceName.includes('play')) {
         const blocks = rawText.split(/Považujete tento obsah za užitečný\?/i);
         const rxPlayDate = /^\d{1,2}\.\s+(ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince|january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}$/i;
         const rxAppNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|padá|seká|nefunkční|nejde|chyb|nelze|ztráta|nepoužiteln|katastrofa|opruz|zasekne|děs/i;
 
         blocks.forEach(block => {
-          const lines = block.split('\n')
-            .map(l => l.trim())
-            .filter(l => l !== '' && !l.match(/\d+\s+lid[í|é]\s+si\s+myslí/i) && !l.match(/\d+\s+člověk\s+si\s+myslí/i));
-
+          const lines = block.split('\n').map(l => l.trim()).filter(l => l !== '' && !l.match(/\d+\s+lid[í|é]\s+si\s+myslí/i) && !l.match(/\d+\s+člověk\s+si\s+myslí/i));
           if (lines.length < 2) return;
-
+          
           let lastDateIndex = -1;
           for (let i = lines.length - 1; i >= 0; i--) {
-            if (lines[i].match(rxPlayDate)) {
-              lastDateIndex = i;
-              break;
-            }
+            if (lines[i].match(rxPlayDate)) { lastDateIndex = i; break; }
           }
-
+          
           if (lastDateIndex !== -1 && lastDateIndex < lines.length - 1) {
             const snippet = lines.slice(lastDateIndex + 1).join(' ');
-            
             if (snippet.length > 5) {
               let rating = 5.0; 
-              
-              if (snippet.toLowerCase().match(rxAppNegative)) {
-                 rating = 1.5; 
-              }
-
+              if (snippet.toLowerCase().match(rxAppNegative)) rating = 1.5; 
               if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
               else finalReviews.push({ rating, pros: [], cons: [snippet] });
             }
           }
         });
       }
-
-else if (sourceName.includes('google') && !sourceName.includes('play')) {
-        // GOOGLE REVIEWS SEKÁČEK v4.8: Neviditelné znaky zničeny, připraveno pro 20 jazyků!
-        
-        // 1. Zničení neviditelných znaků (Google pasti)
+      // ==========================================
+      // ZDROJ 2 & 3: GOOGLE REVIEWS + GOOGLE MAPS (v4.8 EuroMaster)
+      // ==========================================
+      else if (sourceName.includes('google') || sourceName.includes('maps') || sourceName.includes('mapy')) {
+        // 1. Zničení neviditelných znaků (Google pasti jako u Anežky)
         const cleanText = rawText.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g, '');
         const lines = cleanText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
         // 2. Slovníky pro 20 jazyků
-        const timeUnits = "rok|let|měsíc|mesic|týd|tyd|dn|hodin|minut|month|day|year|week|hour|jahr|monat|tag|stund|jour|mois|an|semaine|año|mes|dia|hora|giorno|mese|anno|settimana|jaar|maand|week|dag|uur|månad|vecka|timme|vuosi|kuukausi|viikko|päivä|tunti|godin|mjesec|tjedan|dan|sat|luna|zi|ora";
-        const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante";
+        const timeUnits = "rok|let|měsíc|mesic|týd|tyd|dn|den|dny|hodin|minut|month|day|year|week|hour|jahr|monat|tag|stund|jour|mois|an|semaine|año|mes|dia|hora|giorno|mese|anno|settimana|jaar|maand|week|dag|uur|månad|vecka|timme|vuosi|kuukausi|viikko|päivä|tunti|godin|mjesec|tjedan|dan|sat|luna|zi|ora";
+        const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante|Upraveno";
         const rxTimeUnits = new RegExp(`(${timeUnits})`, 'i');
         const rxTimeDirs = new RegExp(`(${timeDirs})`, 'i');
         const rxStats = /(recenz|review|rezension|opini|avis|průvodce|guide|fotek|fotky|opiniones|recensioni|beoordelingen|értékelés|recenzii|omdömen|anmeldelser|arvostelua|recenzija|отзива)/i;
-
         const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila/i;
 
         let chunks: string[][] = [];
@@ -444,56 +435,38 @@ else if (sourceName.includes('google') && !sourceName.includes('play')) {
 
         for (let i = 0; i < lines.length; i++) {
           const line = lines[i];
-          
           // Detekce Time Line (krátký řádek + obsahuje časová slova v jakémkoliv jazyce)
           const isTimeLine = line.length < 50 && rxTimeUnits.test(line) && (rxTimeDirs.test(line) || /\d/.test(line));
-
+          
           if (isTimeLine) {
-            if (hasStarted) {
-               chunks.push(currentChunk);
-            }
+            if (hasStarted) chunks.push(currentChunk);
             currentChunk = [];
             hasStarted = true;
           } else {
-            if (hasStarted) {
-               currentChunk.push(line);
-            }
+            if (hasStarted) currentChunk.push(line);
           }
         }
         if (hasStarted) chunks.push(currentChunk);
 
-        // Nyní máme čisté bloky recenzí, zbavíme se jen jmen dalších zákazníků
         chunks.forEach((chunk, index) => {
           const isLastChunk = (index === chunks.length - 1);
+          
+          // a) Odstraníme Google lajky (🙏)
+          while (chunk.length > 0 && chunk[chunk.length - 1].match(/^🙏/)) chunk.pop();
 
-          // a) Odstraníme Google lajky (🙏) z konce bloku
-          while (chunk.length > 0 && chunk[chunk.length - 1].match(/^🙏/)) {
-             chunk.pop();
-          }
-
+          // b) Odstraníme balast DALŠÍHO uživatele
           if (!isLastChunk) {
-             // Z konce bloku odstraníme balast patřící DALŠÍMU uživateli (jméno a statistika)
-             
-             // Odstraníme statistiku (např. "2 recenze" nebo "Místní průvodce") - někdy jsou na 2 řádcích
-             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) {
-                chunk.pop();
-             }
-             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) {
-                chunk.pop();
-             }
-
-             // Odstraníme samotné jméno dalšího uživatele (to je ten úplně poslední řádek, co zbyl)
-             if (chunk.length > 0) {
-                chunk.pop();
-             }
+             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) chunk.pop();
+             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) chunk.pop();
+             if (chunk.length > 0) chunk.pop();
           }
 
-          // Spojíme zbytek a zahodíme ošklivé tečky od Googlu
+          // Spojíme zbytek a vyčistíme "…Více"
           const snippet = chunk.join(' ').replace(/\.+Více/gi, '').trim();
-
+          
           if (snippet.length > 5) {
-             let rating = 5.0; // Hvězdičky nemáme, výchozí je 5.0
-             if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; // Detekce stížností
+             let rating = 5.0; 
+             if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
              
              if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
              else finalReviews.push({ rating, pros: [], cons: [snippet] });
