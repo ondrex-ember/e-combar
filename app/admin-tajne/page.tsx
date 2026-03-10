@@ -208,9 +208,13 @@ const handleForceScrape = async (ds: any) => {
       const rxTpDate = /Date of experience|Datum zkušenosti|Zkušenost z|Date de|Fecha de|Data dell|Datum van|Data dośw|Data da|Data exp|Tapasztalat|Oplevelses|Erfarenhets|Opplevelses|Kokemuksen|Datum iskus|Дата на/i;
       const rxTpReviewWord = /review|bewertung|recenze|opini|avis|opinión|recensione|beoordeling|értékelés|recenzie|omdöme|anmeldelse|arvostelu|recenzij|отзив/i;
 
-      if (sourceName.includes('heureka')) {
+if (sourceName.includes('heureka')) {
+        // CZ/SK: Ignorujeme texty nad recenzemi
         let cleanText = rawText.replace(/Zobrazit další recenze[\s\S]*/i, '');
-        const blocks = cleanText.split(/Ověřený zákazník|Registrovaný uživatel/i);
+        cleanText = cleanText.replace(/Zobraziť ďalšie recenzie[\s\S]*/i, '');
+
+        // CZ/SK: Oddělovač recenzí
+        const blocks = cleanText.split(/Ověřený zákazník|Registrovaný uživatel|Overený zákazník|Registrovaný používateľ/i);
         if (blocks.length > 0) blocks.shift();
 
         blocks.forEach(block => {
@@ -222,7 +226,10 @@ const handleForceScrape = async (ds: any) => {
           const validTextLines: string[] = [];
 
           lines.forEach(line => {
-            if (line.match(rxReply)) inReaction = true;
+            const lower = line.toLowerCase();
+            
+            // CZ/SK: Odříznutí reakce obchodu
+            if (lower.startsWith('reakce obchodu') || lower.startsWith('reakcia obchodu')) inReaction = true;
             if (inReaction) return;
 
             const pctMatch = line.match(/^(\d{1,3})\s*%$/);
@@ -233,14 +240,19 @@ const handleForceScrape = async (ds: any) => {
               return; 
             }
 
-            if (line.toLowerCase().startsWith('přidáno') || line.match(/^\d{1,2}\.\s*\d{1,2}\./)) {
+            // CZ/SK: Začátek samotné recenze
+            if (lower.startsWith('přidáno') || lower.startsWith('pridané') || line.match(/^\d{1,2}\.\s*\d{1,2}\./)) {
               contentStarted = true; 
               return;
             }
 
-            if (line.toLowerCase().includes('doporučuje obchod') || line.toLowerCase().startsWith('zboží dorazilo')) return; 
+            // CZ/SK: Ignorujeme balastní řádky
+            if (lower.includes('doporučuje obchod') || lower.includes('odporúča obchod') || lower.startsWith('zboží dorazilo') || lower.startsWith('tovar dorazil')) return; 
             if (!contentStarted) return;
-            if (line.length > 1 && line.toLowerCase() !== 'nic' && line.toLowerCase() !== 'nevím' && line.toLowerCase() !== 'žádná.') {
+            
+            // CZ/SK: Ignorujeme výkřiky do tmy
+            const meaningless = ['nic', 'nevím', 'žádná.', 'neviem', 'bez', 'bez.', 'žiadne', 'ziadne'];
+            if (line.length > 1 && !meaningless.includes(lower)) {
               validTextLines.push(line);
             }
           });
@@ -249,7 +261,8 @@ const handleForceScrape = async (ds: any) => {
             if (!isRatingSet) {
                const txtLower = validTextLines.join(' ').toLowerCase();
                if (txtLower.match(rxNegative)) rating = 1.0;
-               else if (txtLower.match(/doporučuji|spokojen|pochvala|skvěl|super|rychl|dík|výborn/)) rating = 5.0;
+               // Obohaceno o SK chválu
+               else if (txtLower.match(/doporučuji|spokojen|pochvala|skvěl|super|rychl|dík|výborn|odporúčam|spokojnosť|skvel|rýchl/)) rating = 5.0;
             }
             if (rating >= 3.5) finalReviews.push({ rating, pros: validTextLines, cons: [] });
             else finalReviews.push({ rating, pros: [], cons: validTextLines });
