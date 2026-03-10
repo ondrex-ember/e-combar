@@ -423,78 +423,82 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       }
 
 else if (sourceName.includes('google') && !sourceName.includes('play')) {
-        // GOOGLE REVIEWS SEKÁČEK v4.7: Lineární stavový automat (Neprůstřelný tank)
-        const cleanLines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
+        // GOOGLE REVIEWS SEKÁČEK v4.8: Neviditelné znaky zničeny, připraveno pro 20 jazyků!
         
-        // Extrémně tolerantní, ale přesně ukotvený časový regex (CZ/EN)
-        const rxTime = /^((?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rok|let|měsíc|mesic|týd|tyd|dn|hodin|minut|month|day|year|week|hour)[a-zA-Zěščřžýáíéúů]*|(?:\d+|a|an|one)\s+(hours|days|weeks|months|years)\s+ago)$/i;
+        // 1. Zničení neviditelných znaků (Google pasti)
+        const cleanText = rawText.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g, '');
+        const lines = cleanText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
+        // 2. Slovníky pro 20 jazyků
+        const timeUnits = "rok|let|měsíc|mesic|týd|tyd|dn|hodin|minut|month|day|year|week|hour|jahr|monat|tag|stund|jour|mois|an|semaine|año|mes|dia|hora|giorno|mese|anno|settimana|jaar|maand|week|dag|uur|månad|vecka|timme|vuosi|kuukausi|viikko|päivä|tunti|godin|mjesec|tjedan|dan|sat|luna|zi|ora";
+        const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante";
+        const rxTimeUnits = new RegExp(`(${timeUnits})`, 'i');
+        const rxTimeDirs = new RegExp(`(${timeDirs})`, 'i');
+        const rxStats = /(recenz|review|rezension|opini|avis|průvodce|guide|fotek|fotky|opiniones|recensioni|beoordelingen|értékelés|recenzii|omdömen|anmeldelser|arvostelua|recenzija|отзива)/i;
+
         const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila/i;
 
-        let currentReviewLines: string[] = [];
-        let started = false;
+        let chunks: string[][] = [];
+        let currentChunk: string[] = [];
+        let hasStarted = false;
 
-        for (let i = 0; i < cleanLines.length; i++) {
-          const line = cleanLines[i];
+        for (let i = 0; i < lines.length; i++) {
+          const line = lines[i];
           
-          if (line.match(rxTime)) {
-            // Našli jsme časovou značku (např. "před 2 měsíci").
-            if (started) {
-              // Zpracujeme to, co jsme nasbírali doteď (text recenze + jméno a statistika toho DALŠÍHO)
-              
-              // 1. Odstřihneme Google lajky z konce bloku
-              while (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/^🙏/)) {
-                currentReviewLines.pop();
-              }
+          // Detekce Time Line (krátký řádek + obsahuje časová slova v jakémkoliv jazyce)
+          const isTimeLine = line.length < 50 && rxTimeUnits.test(line) && (rxTimeDirs.test(line) || /\d/.test(line));
 
-              // 2. Odstřihneme statistiku dalšího zákazníka (např. "1 recenze" nebo "Místní průvodce")
-              if (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/(recenz|review|rezension|opini|avis|průvodce|guide|fotek|fotky)/i)) {
-                currentReviewLines.pop();
-                
-                // 3. Odstřihneme jméno dalšího zákazníka (vždy řádek nad statistikou)
-                if (currentReviewLines.length > 0) {
-                  currentReviewLines.pop();
-                }
-              }
-
-              // To, co zbylo, je absolutně čistý text!
-              const snippet = currentReviewLines.join(' ').replace(/\.+Více/gi, '').trim();
-              
-              if (snippet.length > 5) {
-                let rating = 5.0; 
-                if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
-                
-                if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
-                else finalReviews.push({ rating, pros: [], cons: [snippet] });
-              }
+          if (isTimeLine) {
+            if (hasStarted) {
+               chunks.push(currentChunk);
             }
-            
-            // Začínáme sbírat novou recenzi (vše pod tímto časem)
-            started = true;
-            currentReviewLines = [];
+            currentChunk = [];
+            hasStarted = true;
           } else {
-            // Pokud už jsme přeskočili hlavičku, sbíráme řádky
-            if (started) {
-              currentReviewLines.push(line);
+            if (hasStarted) {
+               currentChunk.push(line);
             }
           }
         }
+        if (hasStarted) chunks.push(currentChunk);
 
-        // --- Zpracování ÚPLNĚ POSLEDNÍ recenze (ta za sebou už nemá žádné další jméno) ---
-        if (started && currentReviewLines.length > 0) {
-          while (currentReviewLines.length > 0 && currentReviewLines[currentReviewLines.length - 1].match(/^🙏/)) {
-            currentReviewLines.pop();
+        // Nyní máme čisté bloky recenzí, zbavíme se jen jmen dalších zákazníků
+        chunks.forEach((chunk, index) => {
+          const isLastChunk = (index === chunks.length - 1);
+
+          // a) Odstraníme Google lajky (🙏) z konce bloku
+          while (chunk.length > 0 && chunk[chunk.length - 1].match(/^🙏/)) {
+             chunk.pop();
           }
-          
-          const snippet = currentReviewLines.join(' ').replace(/\.+Více/gi, '').trim();
+
+          if (!isLastChunk) {
+             // Z konce bloku odstraníme balast patřící DALŠÍMU uživateli (jméno a statistika)
+             
+             // Odstraníme statistiku (např. "2 recenze" nebo "Místní průvodce") - někdy jsou na 2 řádcích
+             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) {
+                chunk.pop();
+             }
+             if (chunk.length > 0 && rxStats.test(chunk[chunk.length - 1])) {
+                chunk.pop();
+             }
+
+             // Odstraníme samotné jméno dalšího uživatele (to je ten úplně poslední řádek, co zbyl)
+             if (chunk.length > 0) {
+                chunk.pop();
+             }
+          }
+
+          // Spojíme zbytek a zahodíme ošklivé tečky od Googlu
+          const snippet = chunk.join(' ').replace(/\.+Více/gi, '').trim();
+
           if (snippet.length > 5) {
-            let rating = 5.0; 
-            if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; 
-            
-            if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
-            else finalReviews.push({ rating, pros: [], cons: [snippet] });
+             let rating = 5.0; // Hvězdičky nemáme, výchozí je 5.0
+             if (snippet.toLowerCase().match(rxGoogleNegative)) rating = 1.5; // Detekce stížností
+             
+             if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+             else finalReviews.push({ rating, pros: [], cons: [snippet] });
           }
-        }
+        });
       }
         
       else {
