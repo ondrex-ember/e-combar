@@ -423,60 +423,56 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       }
 
 else if (sourceName.includes('google') && !sourceName.includes('play')) {
-        // GOOGLE REVIEWS SEKÁČEK: Sekáme text chytře podle časových značek
-        const cleanLines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
+        // GOOGLE REVIEWS SEKÁČEK: Precizní indexace podle časových značek
+        const lines = rawText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
-        const rxTime = /^(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rokem|lety|měsícem|měsíci|týdnem|týdny|dnem|dny|hodinou|hodinami|minutou|minutami)|\d+\s+(hours|days|weeks|months|years)\s+ago/i;
+        // Hledáme řádky označující čas (např. "před 2 měsíci" nebo "Upraveno před rokem")
+        const rxTime = /^(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rokem|lety|měsícem|měsíci|týdnem|týdny|dnem|dny|hodinou|hodinami|minutou|minutami)$|^(?:\d+|a|an|one)\s+(hours|days|weeks|months|years)\s+ago$/i;
+        
         const rxStats = /(recenz|review|rezension|opini|avis|Místní průvodce|Local Guide|fotek|fotky)/i;
         const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila/i;
 
-        let reviewBlocks: string[][] = [];
-        let currentBlock: string[] = [];
-
-        for (let i = 0; i < cleanLines.length; i++) {
-          const line = cleanLines[i];
-          if (line.match(rxTime)) {
-            // Našli jsme čas (např. "před 2 měsíci"). Vše, co jsme doteď nasbírali, je jeden blok.
-            if (currentBlock.length > 0) {
-              reviewBlocks.push(currentBlock);
-            }
-            currentBlock = [];
-          } else {
-            currentBlock.push(line);
-          }
+        // 1. Najdeme všechny řádky, kde je čas
+        const timeIndices: number[] = [];
+        for (let i = 0; i < lines.length; i++) {
+          if (lines[i].match(rxTime)) timeIndices.push(i);
         }
-        if (currentBlock.length > 0) reviewBlocks.push(currentBlock);
 
-        // První blok obsahuje jen hlavičku Googlu a jméno prvního člověka -> Zahodíme!
-        if (reviewBlocks.length > 0) reviewBlocks.shift();
+        // Záchranné lano: Pokud to nenašlo čas, zkusíme volnější hledání (bez ukotvení na konec řádku)
+        if (timeIndices.length === 0) {
+           const rxTimeLoose = /^(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)\s+(?:\d+\s+)?(?:rokem|lety|měsícem|měsíci|týdnem|týdny|dnem|dny|hodinou|hodinami|minutou|minutami)/i;
+           for (let i = 0; i < lines.length; i++) {
+             if (lines[i].match(rxTimeLoose)) timeIndices.push(i);
+           }
+        }
 
-        reviewBlocks.forEach((block, index) => {
-          // Odstraníme balast z konce bloku (jméno a statistika toho DALŠÍHO člověka v pořadí)
-          
-          // 1. Odstraníme modlící se Google lajky (např. "🙏 1")
-          while (block.length > 0 && block[block.length - 1].match(/^🙏/)) {
-            block.pop();
+        // 2. Extrahujeme recenze mezi těmito značkami
+        for (let j = 0; j < timeIndices.length; j++) {
+          const startIdx = timeIndices[j] + 1; 
+          const endIdx = (j === timeIndices.length - 1) ? lines.length : timeIndices[j + 1];
+
+          let reviewLines = lines.slice(startIdx, endIdx);
+
+          // a) Odstraníme Google Lajky (🙏) z konce bloku
+          while (reviewLines.length > 0 && reviewLines[reviewLines.length - 1].match(/^🙏/)) {
+            reviewLines.pop();
           }
 
-          // 2. Odstraníme statistiku (např. "1 recenze" nebo "Místní průvodce")
-          if (block.length > 0 && block[block.length - 1].match(rxStats)) {
-            block.pop();
-          }
-
-          // 3. Odstraníme jméno (pokud to není úplně poslední blok v celém textu)
-          if (index !== reviewBlocks.length - 1) {
-            if (block.length > 0) {
-              block.pop();
+          // b) Pokud to NENÍ poslední recenze, visí nám na konci bloku jméno a statistika DALŠÍHO člověka -> Odstřihnout!
+          if (j < timeIndices.length - 1) {
+            if (reviewLines.length > 0 && reviewLines[reviewLines.length - 1].match(rxStats)) {
+              reviewLines.pop(); // Odstřihne statistiku (např. "2 recenze")
+              if (reviewLines.length > 0) {
+                reviewLines.pop(); // Odstřihne jméno
+              }
             }
           }
 
-          // Spojíme zbytek do čistého textu recenze a vymažeme otravné "…Více"
-          const snippet = block.join(' ').replace(/\.+Více/gi, '').trim();
+          // c) Vytvoříme finální text
+          const snippet = reviewLines.join(' ').replace(/\.+Více/gi, '').trim();
 
           if (snippet.length > 5) {
-            let rating = 5.0; // Google Mapy při zkopírování nemají hvězdičky, výchozí je 5.0
-            
-            // Masivní detekce stížností
+            let rating = 5.0; 
             if (snippet.toLowerCase().match(rxGoogleNegative)) {
                rating = 1.5; 
             }
@@ -484,11 +480,8 @@ else if (sourceName.includes('google') && !sourceName.includes('play')) {
             if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
             else finalReviews.push({ rating, pros: [], cons: [snippet] });
           }
-        });
+        }
       }
-
-        
-
 
         
       else {
