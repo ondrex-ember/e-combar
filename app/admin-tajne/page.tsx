@@ -396,7 +396,51 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       setStatus(`❌ ${err.message}`);
     }
   }
+else if (sourceName.includes('google') || sourceName.includes('play')) {
+        // GOOGLE PLAY SEKÁČEK: Každý blok končí touto větou
+        const blocks = rawText.split(/Považujete tento obsah za užitečný\?/i);
 
+        // Regex pro datum (CZ + EN) - hledáme formát "13. prosince 2025"
+        const rxPlayDate = /^\d{1,2}\.\s+(ledna|února|března|dubna|května|června|července|srpna|září|října|listopadu|prosince|january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{4}$/i;
+
+        // Rozšířený Euro-slovník pro IT/App negativní sentiment (když chybí hvězdičky)
+        const rxAppNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|padá|seká|nefunkční|nejde|chyb|nelze|ztráta|nepoužiteln|katastrofa|opruz|zasekne|děs/i;
+
+        blocks.forEach(block => {
+          // Rozsekáme na řádky a odstraníme zbytečnosti (např. "5 lidí si myslí...")
+          const lines = block.split('\n')
+            .map(l => l.trim())
+            .filter(l => l !== '' && !l.match(/\d+\s+lid[í|é]\s+si\s+myslí/i) && !l.match(/\d+\s+člověk\s+si\s+myslí/i));
+
+          if (lines.length < 2) return;
+
+          // Hledáme POSLEDNÍ datum v bloku. Tím přeskočíme případnou odpověď vývojáře nahoře!
+          let lastDateIndex = -1;
+          for (let i = lines.length - 1; i >= 0; i--) {
+            if (lines[i].match(rxPlayDate)) {
+              lastDateIndex = i;
+              break;
+            }
+          }
+
+          if (lastDateIndex !== -1 && lastDateIndex < lines.length - 1) {
+            // Text recenze je všechno pod tímto posledním datem
+            const snippet = lines.slice(lastDateIndex + 1).join(' ');
+            
+            if (snippet.length > 5) {
+              // Play Store nezkopíruje hvězdičky, výchozí je 5.0, ale jsme přísní na IT nadávky
+              let rating = 5.0; 
+              
+              if (snippet.toLowerCase().match(rxAppNegative)) {
+                 rating = 1.5; 
+              }
+
+              if (rating >= 4.0) finalReviews.push({ rating, pros: [snippet], cons: [] });
+              else finalReviews.push({ rating, pros: [], cons: [snippet] });
+            }
+          }
+        });
+      }
 // --- ZPRACOVÁNÍ A ULOŽENÍ ---
   const handleProcess = async () => {
     try {
