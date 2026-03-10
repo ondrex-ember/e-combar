@@ -256,7 +256,60 @@ const handleForceScrape = async (ds: any) => {
           }
         });
       }
+else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
+        // ZBOŽÍ.CZ SEKÁČEK: Každý blok končí slovem "Nahlásit"
+        const blocks = rawText.split(/Nahlásit/i);
+
+        blocks.forEach(block => {
+          // Rozsekáme na řádky a vyčistíme hlavičku Zboží.cz
+          const lines = block.split('\n')
+            .map(l => l.trim())
+            .filter(l => 
+              l !== '' && 
+              !l.match(/Hodnocení obchodu|Všechna|Zápory|Klady|Pouze hodnocení označená|Více info/i)
+            );
+
+          if (lines.length < 2) return;
+
+          // 1. Najdeme řádek, který určuje doporučení (určuje základní skóre)
+          const recIndex = lines.findIndex(l => l.toLowerCase().includes('doporučuji obchod') || l.toLowerCase().includes('nedoporučuji obchod'));
+
+          if (recIndex !== -1) {
+            const recLine = lines[recIndex].toLowerCase();
+            // Pokud je tam "ale", dáme 3 hvězdy. Pokud nedoporučuje, dáme 1. Jinak 5.
+            let rating = recLine.includes('nedoporučuji') ? 1.0 : (recLine.includes('ale') ? 3.0 : 5.0);
+
+            // 2. Samotný text recenze je vše pod doporučením (ignorujeme prázdné výkřiky typu "nic")
+            const textLines = lines.slice(recIndex + 1).filter(l => l.length > 1 && l.toLowerCase() !== 'nic' && l.toLowerCase() !== 'nic nenacházím.');
+
+            let pros: string[] = [];
+            let cons: string[] = [];
+
+            // 3. Rozdělení na Klady a Zápory podle pozice
+            if (textLines.length === 1) {
+              if (rating >= 3.0) pros.push(textLines[0]);
+              else cons.push(textLines[0]);
+            } else if (textLines.length >= 2) {
+              // Zboží dává první řádek jako klad, druhý jako zápor
+              pros.push(textLines[0]);
+              cons.push(textLines.slice(1).join(' ')); 
+            }
+
+            const snippet = textLines.join(' ');
+            if (snippet.length > 3) {
+              // 4. Univerzální Euro-slovník jako pojistka pro jistotu
+              if (snippet.toLowerCase().match(rxNegative)) {
+                 rating = Math.min(rating, 2.0); // Srazíme hodnocení, pokud EuroMaster najde nadávku
+              }
+
+              finalReviews.push({ rating, pros, cons });
+            }
+          }
+        });
+      }
+        
       else if (sourceName.includes('trusted')) {
+       
         // TS EUROMASTER
         const blocks = rawText.split(rxReport);
         
