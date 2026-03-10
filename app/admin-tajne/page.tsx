@@ -434,35 +434,32 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         });
       }
         
-    // ==========================================
-      // ZDROJ 2 & 3: GOOGLE REVIEWS + GOOGLE MAPS (v4.12 Hvězdný Těžař & Časový Buldozer)
+// ==========================================
+      // ZDROJ 2 & 3: GOOGLE REVIEWS + GOOGLE MAPS (v4.13 - Geometrická elegance)
       // ==========================================
       else if (sourceName.includes('google') || sourceName.includes('maps') || sourceName.includes('mapy')) {
         const cleanText = rawText.replace(/[\u200B-\u200D\uFEFF\u200E\u200F]/g, '');
         const lines = cleanText.split('\n').map(l => l.trim()).filter(l => l !== '');
         
-        // Změkčená detekce hvězdiček: hledá X/5 kdekoliv na řádku (ignoruje celkové skóre jako 4,8/5)
         const hasVisibleRatings = lines.some(l => l.match(/(?:^|\s)[1-5]\s*\/\s*5(?:$|\s)/));
 
         if (hasVisibleRatings) {
-          // --- VĚTEV A: HVĚZDNÝ TĚŽAŘ ---
+          // --- VĚTEV A: HVĚZDNÝ TĚŽAŘ (Geometrické ukotvení) ---
           const rxGoogleNegative = /poor|bad|terrible|awful|sadly|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|katastrofa|chyb|zbytečn|nedorazil|nereaguje|nekomunikuje|neodepsal|čekám|horší|klam|nepřišl|neprišl|drzost|arogant|vrácení|znič|ztráta|vyhodila|lefagy|hiba|akadozik|lassú|használhatatlan|rossz|szar|tortúra|okádék|borzalmas|csalódott|nem működött|sikertelen/i;
           
-          let currentRating = -1; // -1 znamená: "Zatím jsem nenašel prvního zákazníka, všechno ignoruj"
+          let currentRating = -1;
           let currentTextLines: string[] = [];
           
           for (let i = 0; i < lines.length; i++) {
             const line = lines[i];
             
-            // 1. Detekce přesného hodnocení (např. "1/5")
             const ratingMatch = line.match(/(?:^|\s)([1-5])\s*\/\s*5(?:$|\s)/);
             if (ratingMatch) {
-              // Uložíme předchozí recenzi (pokud už nějakou máme)
               if (currentRating !== -1 && currentTextLines.length > 0) {
-                while (currentTextLines.length > 0 && currentTextLines[currentTextLines.length - 1].match(/Zdroj recenze/i)) {
-                   currentTextLines.pop(); 
-                   if (currentTextLines.length > 0) currentTextLines.pop(); 
-                }
+                // GEOMETRIE 1: Poslední dva nasbírané řádky před novým skóre patří dalšímu uživateli!
+                // Nemilosrdně je odstřihneme, ať jsou v jakémkoliv jazyce (Zdroj recenze / Review from / Avis de...)
+                if (currentTextLines.length > 0) currentTextLines.pop(); 
+                if (currentTextLines.length > 0) currentTextLines.pop(); 
                 
                 const snippet = currentTextLines.join(' ').replace(/(?:\.{3}|…)\s*(Více|More|Több|Mehr).*$/i, '').trim();
                 
@@ -475,24 +472,21 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
                 }
               }
               
-              currentRating = parseFloat(ratingMatch[1]); // Uložíme skutečné hvězdičky!
+              currentRating = parseFloat(ratingMatch[1]);
               currentTextLines = [];
               continue; 
             }
 
-            // Pokud jsme ještě nenarazili na první 1/5, 5/5 atd., ignorujeme hlavičku (4,8/5, Přidat recenzi...)
             if (currentRating === -1) continue;
 
-            // 2. Přeskočíme balastní řádky
-            if (line.match(/^·\s+(?:Upraveno\s+)?(?:před|vor|ago|hace|il y a|temu|pred)/i) || line.match(/^(Nové|New|Neu)$/i) || line.match(/Zdroj recenze/i)) {
+            // GEOMETRIE 2: Časový údaj začíná vždy tečkou ("· před" nebo "· 2 months ago")
+            if (line.startsWith('·') || line.match(/^(Nové|New|Neu)$/i)) {
               continue;
             }
 
-            // 3. Sbíráme text
             currentTextLines.push(line);
           }
           
-          // Zpracování ÚPLNĚ POSLEDNÍ recenze v seznamu
           if (currentRating !== -1 && currentTextLines.length > 0) {
             const snippet = currentTextLines.join(' ').replace(/(?:\.{3}|…)\s*(Více|More|Több|Mehr).*$/i, '').trim();
             if (snippet.length > 3) {
@@ -505,9 +499,8 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
 
         } else {
           // --- VĚTEV B: ČASOVÝ BULDOZER (Formát bez hvězdiček) ---
-          
           const timeUnits = "rok|let|měsíc|mesic|týd|tyd|dn|den|dny|hodin|minut|month|day|year|week|hour|jahr|monat|tag|stund|jour|mois|an|semaine|año|mes|dia|hora|giorno|mese|anno|settimana|jaar|maand|week|dag|uur|månad|vecka|timme|vuosi|kuukausi|viikko|päivä|tunti|godin|mjesec|tjedan|dan|sat|luna|zi|ora";
-          const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante|Upraveno";
+          const timeDirs = "před|vor|ago|hace|il y a|temu|pred|fa|azt|siden|sitten|prije|pre|acum|ante|Upraveno|Edited";
           const rxTimeUnits = new RegExp(`(${timeUnits})`, 'i');
           const rxTimeDirs = new RegExp(`(${timeDirs})`, 'i');
           const rxStats = /(recenz|review|rezension|opini|avis|průvodce|guide|fotek|fotky|opiniones|recensioni|beoordelingen|értékelés|recenzii|omdömen|anmeldelser|arvostelua|recenzija|отзива)/i;
