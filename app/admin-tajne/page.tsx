@@ -643,6 +643,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       setStatus(`❌ ${err.message}`)
     }
   }
+
   // --- SDÍLENÉ DASHBOARDY ---
   const handlePublishView = async () => {
     if (!selectedEshop || !selectedAggregator) {
@@ -672,6 +673,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       setStatus("❌ Kritická chyba při ukládání dashboardu.");
     }
   };
+
   const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
     isDark ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
   }`
@@ -864,23 +866,6 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           </div>
         </div>
 
-      <div className="grid grid-cols-2 gap-6 mb-6">
-          <div>
-            <label className="block text-sm font-bold mb-2 text-slate-300">Cílový E-shop:</label>
-            <select className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} value={selectedEshop} onChange={e => setSelectedEshop(e.target.value)}>
-              <option value="">-- Vyber --</option>
-              {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
-            </select>
-          </div>
-          <div>
-            <label className="block text-sm font-bold mb-2 text-slate-300">Zdroj dat:</label>
-            <select className={`w-full p-3 rounded border text-white focus:outline-none focus:ring-2 focus:ring-emerald-500 ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} value={selectedAggregator} onChange={e => setSelectedAggregator(e.target.value)}>
-              <option value="">-- Vyber --</option>
-              {aggregators.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
-            </select>
-          </div>
-        </div>
-
         {/* --- NAŠE NOVÉ TLAČÍTKO --- */}
         <div className="mb-6">
           <button 
@@ -892,9 +877,6 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         </div>
         {/* -------------------------- */}
 
-        <div className="mb-6">
-          <label className="block text-sm font-bold mb-2 text-slate-300">URL adresa zdroje (odkaz na recenze):</label>
-        
         <div className="mb-6">
           <label className="block text-sm font-bold mb-2 text-slate-300">URL adresa zdroje (odkaz na recenze):</label>
           <input className={`w-full p-3 rounded border text-emerald-200 focus:border-emerald-400 focus:outline-none ${dk ? 'bg-slate-900 border-slate-700' : 'bg-slate-700 border-slate-600'}`} type="url" placeholder="https://obchody.heureka.cz/..." value={sourceUrl} onChange={e => setSourceUrl(e.target.value)} />
