@@ -1,7 +1,6 @@
 'use client'
 import { useState, useEffect } from 'react'
 import { supabase } from '@/lib/supabase'
-import { createSharedDashboard } from '@/app/actions/dashboard';
 
 export default function AdminPage() {
   const [eshops, setEshops] = useState<any[]>([])
@@ -644,7 +643,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
     }
   }
 
-  // --- SDÍLENÉ DASHBOARDY ---
+// --- SDÍLENÉ DASHBOARDY ---
   const handlePublishView = async () => {
     if (!selectedEshop || !selectedAggregator) {
       alert("❌ Nejdřív vyberte E-shop a Zdroj dat nahoře v roletkách!");
@@ -656,24 +655,52 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
 
     setStatus('💾 Ukládám veřejný dashboard...');
 
+    // Očištění URL
+    const safeSlug = customSlug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
+
+    if (safeSlug === 'admin' || safeSlug === 'main') {
+      setStatus("❌ Tento název je rezervovaný systémem.");
+      return;
+    }
+
     const currentFilters = {
       eshop_id: parseInt(selectedEshop), 
       source: selectedAggregator  
     };
 
     try {
-      const response = await createSharedDashboard(customSlug, currentFilters);
-
-      if (response.success) {
-        setStatus(`🎉 Úspěch! Dashboard je živý na adrese: /d/${response.slug}`);
-      } else {
-        setStatus(`❌ Chyba: ${response.error}`);
+      // 1. Zjistíme uživatele přímo z prohlížeče
+      const { data: { user } } = await supabase.auth.getUser();
+      
+      if (!user) {
+        setStatus("❌ Chyba: Musíte být přihlášeni.");
+        return;
       }
+
+      // 2. Zapíšeme přímo do DB (RLS nás teď pustí, protože ví, že jsme Admin)
+      const { error } = await supabase
+        .from('shared_dashboards')
+        .insert({
+          profile_id: user.id,
+          slug: safeSlug,
+          config: currentFilters,
+          is_published: true
+        });
+
+      if (error) {
+        if (error.code === '23505') {
+          setStatus(`❌ Adresa /d/${safeSlug} už je zabraná. Zkuste jinou.`);
+        } else {
+          setStatus(`❌ Chyba: ${error.message}`);
+        }
+        return;
+      }
+
+      setStatus(`🎉 Úspěch! Dashboard je živý na adrese: /d/${safeSlug}`);
     } catch (error) {
       setStatus("❌ Kritická chyba při ukládání dashboardu.");
     }
   };
-
   const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
     isDark ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
   }`
