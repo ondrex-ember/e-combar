@@ -4,6 +4,7 @@ import { supabase } from '@/lib/supabase'
 
 export default function ClientZonePage() {
   const [user, setUser] = useState<any>(null)
+  const [profile, setProfile] = useState<any>(null) // OPRAVA: Paměť pro profil
   const [loading, setLoading] = useState(true)
   const [status, setStatus] = useState('')
 
@@ -36,17 +37,22 @@ export default function ClientZonePage() {
       }
       setUser(user)
 
-      // 2. Načteme dostupné E-shopy a Zdroje (stejně jako v adminu)
+      // 2. OPRAVA: Načteme profil uživatele, abychom věděli jeho Tier
+      const { data: profileData } = await supabase.from('profiles').select('*').eq('id', user.id).single()
+      setProfile(profileData)
+
+      // 3. Načteme dostupné E-shopy a Zdroje
       const { data: eData } = await supabase.from('eshops').select('*').order('name')
       setEshops(eData || [])
       const { data: aData } = await supabase.from('aggregators').select('*').order('name')
       setAggregators(aData || [])
 
-      // 3. Podíváme se, jestli už má klient svůj dashboard
+      // 4. Podíváme se, jestli už má klient svůj detailní dashboard (Tier 3)
       const { data: dashData } = await supabase
         .from('shared_dashboards')
         .select('*')
         .eq('profile_id', user.id)
+        .eq('config->>type', 'single') // Pojistka, aby to načetlo jen ten Tier 3 dashboard
         .single()
 
       if (dashData) {
@@ -61,7 +67,7 @@ export default function ClientZonePage() {
     initClient()
   }, [])
 
-  // --- ULOŽENÍ / AKTUALIZACE DASHBOARDU ---
+  // --- ULOŽENÍ / AKTUALIZACE DETAILNÍ KARTY (TIER 3) ---
   const handleSaveDashboard = async () => {
     if (!selectedEshop || !selectedAggregator) {
       setStatus("❌ Prosím vyberte E-shop i Zdroj dat.");
@@ -70,26 +76,18 @@ export default function ClientZonePage() {
 
     setStatus("💾 Ukládám...");
     const currentFilters = {
+      type: 'single',
       eshop_id: parseInt(selectedEshop), 
       source: selectedAggregator  
     };
 
-    // SCÉNÁŘ A: Klient už dashboard má -> Pouze AKTUALIZUJEME filtry (UPSERT/UPDATE)
     if (myDashboard) {
-      const { error } = await supabase
-        .from('shared_dashboards')
-        .update({ config: currentFilters })
-        .eq('id', myDashboard.id);
-
-      if (error) {
-        setStatus(`❌ Chyba: ${error.message}`);
-      } else {
-        setStatus("✅ Úspěch! Vaše výloha byla aktualizována novými daty.");
-      }
+      const { error } = await supabase.from('shared_dashboards').update({ config: currentFilters }).eq('id', myDashboard.id);
+      if (error) setStatus(`❌ Chyba: ${error.message}`);
+      else setStatus("✅ Úspěch! Vaše výloha byla aktualizována novými daty.");
       return;
     }
 
-    // SCÉNÁŘ B: Klient dashboard ještě nemá -> VYTVÁŘÍME první a jediný záznam
     if (!customSlug) {
       setStatus("❌ Pro první vytvoření musíte zadat požadovanou URL adresu.");
       return;
@@ -100,7 +98,7 @@ export default function ClientZonePage() {
     const { data: newDash, error } = await supabase
       .from('shared_dashboards')
       .insert({
-        profile_id: user.id, // Pevné svázání s klientem!
+        profile_id: user.id,
         slug: safeSlug,
         config: currentFilters,
         is_published: true
@@ -140,12 +138,11 @@ export default function ClientZonePage() {
       items: multiItems.map(item => ({ eshop_id: item.eshop_id, source: item.source }))
     };
 
-    // MAGIE ZDE: Přiřazujeme dashboard konkrétnímu klientovi!
     const { error } = await supabase.from('shared_dashboards').insert({
       slug: safeSlug,
       config: config,
       is_published: true,
-      profile_id: profile.id 
+      profile_id: user.id 
     });
 
     if (error) {
@@ -154,11 +151,10 @@ export default function ClientZonePage() {
     } else {
       setStatus(`🎉 Úspěch! Váš Elite Dashboard žije na: /d/${safeSlug}`);
       setMultiTitle(''); setMultiSlug(''); setMultiItems([]);
-      fetchData(); // Obnoví klientovi seznam jeho dashboardů
     }
   }
 
-// --- RENDER ---
+  // --- RENDER ---
   if (loading) return <div className="min-h-screen bg-slate-950 text-white p-10 flex items-center justify-center">Načítám klientskou zónu...</div>
   if (!user) return <div className="min-h-screen bg-slate-950 text-white p-10 flex items-center justify-center text-xl text-rose-500 font-bold">❌ Přístup odepřen. Nejste přihlášeni.</div>
 
@@ -176,11 +172,8 @@ export default function ClientZonePage() {
           <p className="text-slate-400 mt-2">Spravujte svůj veřejný AI Barometr pro investory a zákazníky.</p>
         </header>
 
-        {/* ======================================================== */}
-        {/* SEKCE A: TIER 3 (PŮVODNÍ DETAILNÍ VÝLOHA PRO 1 E-SHOP)   */}
-        {/* ======================================================== */}
+        {/* SEKCE A: TIER 3 (PŮVODNÍ DETAILNÍ VÝLOHA PRO 1 E-SHOP) */}
         <div className="bg-slate-900 border border-slate-800 rounded-2xl p-6 md:p-8 shadow-2xl mb-8">
-          
           {myDashboard ? (
             <div className="mb-8 p-6 bg-emerald-950/20 border border-emerald-900/50 rounded-xl text-center">
               <h3 className="text-emerald-500 font-bold mb-2">Vaše veřejná Detailní Karta je aktivní:</h3>
@@ -191,7 +184,7 @@ export default function ClientZonePage() {
             </div>
           ) : (
             <div className="mb-8">
-              <label className="block text-sm font-bold mb-2 text-amber-400">1. Zvolte si unikátní URL pro Detailní Kartu (Lze nastavit pouze jednou!)</label>
+              <label className="block text-sm font-bold mb-2 text-amber-400">1. Zvolte si unikátní URL pro Detailní Kartu</label>
               <div className="flex items-center gap-2">
                 <span className="text-slate-500 font-mono">/d/</span>
                 <input type="text" placeholder="napr: cewe-report" className={inputCls} value={customSlug} onChange={e => setCustomSlug(e.target.value)} />
@@ -220,17 +213,12 @@ export default function ClientZonePage() {
             </div>
           </div>
 
-          <button 
-            onClick={handleSaveDashboard}
-            className="w-full bg-slate-800 hover:bg-slate-700 text-white font-black py-4 rounded-xl shadow-lg transition-all"
-          >
+          <button onClick={handleSaveDashboard} className="w-full bg-slate-800 hover:bg-slate-700 text-white font-black py-4 rounded-xl shadow-lg transition-all">
             {myDashboard ? '🔄 Aktualizovat mou Kartu' : '🚀 Vytvořit mou Detailní Kartu'}
           </button>
         </div>
 
-        {/* ======================================================== */}
-        {/* SEKCE B: EXKLUZIVNÍ TIER 4 (SROVNÁVACÍ DASHBOARD)        */}
-        {/* ======================================================== */}
+        {/* SEKCE B: EXKLUZIVNÍ TIER 4 (SROVNÁVACÍ DASHBOARD) */}
         {profile?.subscription_tier === 'elite' && (
           <div className="p-6 md:p-8 rounded-2xl shadow-xl border border-amber-500/30 bg-gradient-to-br from-slate-900 to-slate-950 relative overflow-hidden">
             <div className="absolute top-0 right-0 w-64 h-64 bg-amber-500/5 rounded-full blur-3xl"></div>
@@ -293,9 +281,6 @@ export default function ClientZonePage() {
           </div>
         )}
 
-        {/* ======================================================== */}
-        {/* SPOLEČNÝ STATUS (Chybové a úspěšné hlášky)               */}
-        {/* ======================================================== */}
         {status && (
           <div className={`mt-8 p-4 rounded-xl text-center font-bold border ${status.includes('❌') ? 'bg-rose-950/30 text-rose-400 border-rose-900' : 'bg-emerald-950/30 text-emerald-400 border-emerald-900'}`}>
             {status}
