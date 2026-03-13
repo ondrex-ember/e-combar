@@ -11,6 +11,13 @@ export default function AdminPage() {
   const [selectedAggregator, setSelectedAggregator] = useState('')
   const [newAggregatorName, setNewAggregatorName] = useState('')
 
+  // --- STAVY PRO TVORBU MULTI-DASHBOARDŮ (TIER 4) ---
+  const [multiTitle, setMultiTitle] = useState('')
+  const [multiSlug, setMultiSlug] = useState('')
+  const [multiItems, setMultiItems] = useState<any[]>([])
+  const [multiEshop, setMultiEshop] = useState('')
+  const [multiSource, setMultiSource] = useState('')
+
   // --- NOVÉ STAVY PRO DATOVODY ---
   const [dataSources, setDataSources] = useState<any[]>([])
   const [dsEshopId, setDsEshopId] = useState('')
@@ -212,6 +219,45 @@ const handleForceScrape = async (ds: any) => {
       setStatus("✨ Databáze je čistá! E-shopy a recenze zmizely, ID začínají od 1. Agregátory zůstaly.");
       setSelectedEshop(''); setJsonInput(''); setSourceUrl(''); setRawText('');
       fetchData(); 
+    }
+  }
+  // --- TVORBA MULTI-DASHBOARDŮ (TIER 4) ---
+  const handleAddMultiItem = () => {
+    if (!multiEshop || !multiSource) return;
+    const eshopName = eshops.find(e => e.id.toString() === multiEshop)?.name || 'Neznámý';
+    // Přidáme do seznamu
+    setMultiItems([...multiItems, { eshop_id: parseInt(multiEshop), source: multiSource, name: eshopName }]);
+    // Vyčistíme roletky pro další výběr
+    setMultiEshop(''); 
+  }
+
+  const handlePublishMulti = async () => {
+    if (!multiTitle || !multiSlug || multiItems.length === 0) {
+      setStatus('❌ Vyplňte Název, URL adresu a přidejte alespoň jeden e-shop.');
+      return;
+    }
+
+    setStatus('💾 Ukládám srovnávací dashboard...');
+    const safeSlug = multiSlug.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '');
+
+    const config = {
+      type: 'multi',
+      title: multiTitle,
+      items: multiItems.map(item => ({ eshop_id: item.eshop_id, source: item.source }))
+    };
+
+    const { error } = await supabase.from('shared_dashboards').insert({
+      slug: safeSlug,
+      config: config,
+      is_published: true
+    });
+
+    if (error) {
+      setStatus(`❌ Chyba DB: ${error.message}`);
+    } else {
+      setStatus(`🎉 Úspěch! Multi-Dashboard žije na: /d/${safeSlug}`);
+      setMultiTitle(''); setMultiSlug(''); setMultiItems([]);
+      fetchData(); // Refreshne tabulku dashboardů dole
     }
   }
 
@@ -968,9 +1014,70 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         )}
       </div>
 
-      {/* SEKCE 5: SPRÁVA VEŘEJNÝCH DASHBOARDŮ */}
+      {/* SEKCE 5: BUILDER SROVNÁVACÍCH DASHBOARDŮ (TIER 4) */}
       <div className={`mt-8 p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
-        <h2 className={`font-bold text-xl mb-6 ${dk ? 'text-blue-400' : 'text-blue-600'}`}>🌐 5. Správa veřejných Dashboardů</h2>
+        <h2 className={`font-bold text-xl mb-6 ${dk ? 'text-indigo-400' : 'text-indigo-600'}`}>🏗️ 5. Továrna na Srovnávací Dashboardy (Tier 4)</h2>
+        
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6 mb-6">
+          <div>
+            <label className={`block text-xs font-bold mb-2 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>Hlavní nadpis stránky</label>
+            <input type="text" placeholder="Např. Srovnání Fotolabů 2026" className={inputCls} value={multiTitle} onChange={e => setMultiTitle(e.target.value)} />
+          </div>
+          <div>
+            <label className={`block text-xs font-bold mb-2 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>URL Adresa (Slug)</label>
+            <div className="flex items-center">
+              <span className={`px-3 py-2 text-sm border border-r-0 rounded-l ${dk ? 'bg-slate-800 border-slate-600 text-slate-500' : 'bg-slate-100 border-slate-200 text-slate-500'}`}>/d/</span>
+              <input type="text" placeholder="srovnani-fotolabu" className={`${inputCls} rounded-l-none`} value={multiSlug} onChange={e => setMultiSlug(e.target.value)} />
+            </div>
+          </div>
+        </div>
+
+        {/* NÁKUPNÍ KOŠÍK E-SHOPŮ */}
+        <div className={`p-4 rounded-lg mb-6 border ${dk ? 'bg-slate-800/50 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+          <h3 className={`text-sm font-bold mb-4 ${dk ? 'text-slate-300' : 'text-slate-700'}`}>🛒 Přidat e-shopy do mřížky</h3>
+          <div className="flex flex-col md:flex-row gap-4 items-end mb-4">
+            <div className="flex-1 w-full">
+              <select className={inputCls} value={multiEshop} onChange={e => setMultiEshop(e.target.value)}>
+                <option value="">-- Vyber E-shop --</option>
+                {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
+              </select>
+            </div>
+            <div className="flex-1 w-full">
+              <select className={inputCls} value={multiSource} onChange={e => setMultiSource(e.target.value)}>
+                <option value="">-- Vyber Zdroj --</option>
+                {aggregators.map(a => <option key={a.id} value={a.name}>{a.name}</option>)}
+              </select>
+            </div>
+            <button onClick={handleAddMultiItem} className="bg-slate-700 hover:bg-slate-600 text-white px-6 py-2 rounded font-bold h-[38px] transition-colors whitespace-nowrap">
+              + Přidat do výběru
+            </button>
+          </div>
+
+          {/* Výpis vybraných e-shopů */}
+          <div className="space-y-2">
+            {multiItems.map((item, idx) => (
+              <div key={idx} className={`flex justify-between items-center p-2 rounded border ${dk ? 'bg-slate-800 border-slate-600' : 'bg-white border-slate-200'}`}>
+                <div className="flex items-center gap-2">
+                  <span className={`font-bold ${dk ? 'text-slate-200' : 'text-slate-700'}`}>{item.name}</span>
+                  <span className={`text-[10px] px-2 py-0.5 rounded uppercase font-bold ${dk ? 'bg-slate-700 text-slate-400' : 'bg-slate-100 text-slate-500'}`}>{item.source}</span>
+                </div>
+                <button onClick={() => setMultiItems(multiItems.filter((_, i) => i !== idx))} className="text-rose-500 hover:text-rose-400 font-bold px-2">×</button>
+              </div>
+            ))}
+            {multiItems.length === 0 && (
+              <div className={`text-center py-4 text-xs italic ${dk ? 'text-slate-500' : 'text-slate-400'}`}>Zatím jste nevybrali žádný e-shop.</div>
+            )}
+          </div>
+        </div>
+
+        <button onClick={handlePublishMulti} className="w-full bg-indigo-600 hover:bg-indigo-500 text-white px-6 py-3 rounded-xl font-black text-lg transition-colors shadow-lg">
+          🚀 Publikovat Srovnávací Dashboard
+        </button>
+      </div>
+
+      {/* SEKCE 6: SPRÁVA VEŘEJNÝCH DASHBOARDŮ */}
+      <div className={`mt-8 p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+        <h2 className={`font-bold text-xl mb-6 ${dk ? 'text-blue-400' : 'text-blue-600'}`}>🌐 6. Správa veřejných Dashboardů</h2>
 
         <div className="space-y-3">
           {dashboards.map(dash => {
