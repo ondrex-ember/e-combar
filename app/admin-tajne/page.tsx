@@ -46,16 +46,22 @@ export default function AdminPage() {
     // Načtení datovodů
     const { data: dsData } = await supabase.from('data_sources').select('*').order('id', { ascending: false })
     setDataSources(dsData || [])
+    // Načtení dashboardů
+    const { data: dashData } = await supabase.from('shared_dashboards').select('*').order('created_at', { ascending: false })
+    setDashboards(dashData || [])
   }
 
   useEffect(() => { fetchData() }, [])
+
+  // --- STAVY PRO DASHBOARDY ---
+  const [dashboards, setDashboards] = useState<any[]>([])
 
   // --- E-SHOPY A AGREGÁTORY ---
   const handleAddEshop = async () => {
     if (!newEshopName) return
     const slug = newEshopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '')
     const { data, error } = await supabase.from('eshops').insert({ name: newEshopName, slug }).select()
-    if (!error) { setNewEshopName(''); await fetchData(); if (data) setSelectedEshop(data[0].id.toString()) }
+    if (!error) { setNewEshopName(''); await Data(); if (data) setSelectedEshop(data[0].id.toString()) }
   }
 
   const handleDeleteEshop = async (id: number, name: string) => {
@@ -94,6 +100,8 @@ export default function AdminPage() {
     await supabase.from('aggregators').delete().eq('id', id)
     setSelectedAggregator(''); fetchData();
   }
+
+  
 
   // --- SPRÁVA DATOVODŮ (NOVÉ) ---
   const handleAddDataSource = async () => {
@@ -157,6 +165,34 @@ const handleForceScrape = async (ds: any) => {
       }
     } catch (err) {
       setStatus("❌ Kritická chyba při spojení s těžebním motorem.")
+    }
+  }
+
+  // --- SPRÁVA VEŘEJNÝCH DASHBOARDŮ ---
+  const handleTogglePublish = async (id: any, currentStatus: boolean) => {
+    const { error } = await supabase.from('shared_dashboards').update({ is_published: !currentStatus }).eq('id', id)
+    if (!error) fetchData()
+  }
+
+  const handleDeleteDashboard = async (id: any, profileId: any, slug: string) => {
+    // Dvojitá kontrola pro Tier 3 (pokud má vyplněné profileId)
+    if (profileId) {
+      const heslo = window.prompt(`⚠️ POZOR! Dashboard (/d/${slug}) patří klientskému účtu (Tier 3)!\nPro smazání napište slovo: SMAZAT`);
+      if (heslo !== "SMAZAT") {
+        setStatus("❌ Mazání klientského dashboardu zrušeno.");
+        return;
+      }
+    } else {
+      // Běžná kontrola pro Admin dashboard
+      if (!window.confirm(`🗑️ Opravdu smazat admin dashboard /d/${slug}? URL se uvolní pro další použití.`)) return;
+    }
+
+    const { error } = await supabase.from('shared_dashboards').delete().eq('id', id)
+    if (!error) {
+      setStatus(`🗑️ Dashboard /d/${slug} trvale smazán.`);
+      fetchData();
+    } else {
+      setStatus(`❌ Chyba při mazání: ${error.message}`);
     }
   }
 
@@ -921,6 +957,71 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
             {status}
           </div>
         )}
+      </div>
+
+      {/* SEKCE 5: SPRÁVA VEŘEJNÝCH DASHBOARDŮ */}
+      <div className={`mt-8 p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
+        <h2 className={`font-bold text-xl mb-6 ${dk ? 'text-blue-400' : 'text-blue-600'}`}>🌐 5. Správa veřejných Dashboardů</h2>
+
+        <div className="space-y-3">
+          {dashboards.map(dash => {
+            const eshopName = eshops.find(e => e.id === dash.config?.eshop_id)?.name || 'Neznámý e-shop';
+            const isTier3 = !!dash.profile_id; // Zda má vlastníka (Tier 3)
+
+            return (
+              <div key={dash.id} className={`flex flex-col lg:flex-row items-center justify-between p-4 rounded-lg border ${dk ? 'bg-slate-800 border-slate-700' : 'bg-slate-50 border-slate-200'}`}>
+                
+                <div className="flex-1 mb-3 lg:mb-0">
+                  <div className="flex items-center gap-3 mb-1">
+                    <a href={`/d/${dash.slug}`} target="_blank" rel="noopener noreferrer" className={`font-black text-lg hover:underline ${dk ? 'text-indigo-400' : 'text-indigo-600'}`}>
+                      /d/{dash.slug}
+                    </a>
+                    {isTier3 ? (
+                      <span className="text-[10px] px-2 py-0.5 rounded bg-amber-900/50 text-amber-400 font-bold uppercase border border-amber-700/50">👑 Tier 3 Klient</span>
+                    ) : (
+                      <span className="text-[10px] px-2 py-0.5 rounded bg-slate-700 text-slate-300 font-bold uppercase border border-slate-600">🛠️ Admin</span>
+                    )}
+                  </div>
+                  <div className={`text-sm flex items-center gap-2 ${dk ? 'text-slate-400' : 'text-slate-500'}`}>
+                    <span>🏪 {eshopName}</span>
+                    <span>•</span>
+                    <span>📊 {dash.config?.source}</span>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-4">
+                  {/* Přepínač viditelnosti */}
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <span className={`text-xs font-bold uppercase ${dash.is_published ? 'text-emerald-500' : 'text-slate-500'}`}>
+                      {dash.is_published ? '🟢 Public' : '🔴 Skryto'}
+                    </span>
+                    <div 
+                      onClick={() => handleTogglePublish(dash.id, dash.is_published)}
+                      className={`w-12 h-6 flex items-center rounded-full p-1 transition-colors ${dash.is_published ? 'bg-emerald-500' : 'bg-slate-600'}`}
+                    >
+                      <div className={`bg-white w-4 h-4 rounded-full shadow-md transform transition-transform ${dash.is_published ? 'translate-x-6' : 'translate-x-0'}`}></div>
+                    </div>
+                  </label>
+
+                  {/* Tlačítko Smazat */}
+                  <button 
+                    onClick={() => handleDeleteDashboard(dash.id, dash.profile_id, dash.slug)} 
+                    className="text-red-500 hover:text-red-700 px-3 py-1 font-bold text-lg leading-none border border-transparent hover:border-red-900 rounded transition-colors" 
+                    title="Smazat dashboard"
+                  >
+                    ×
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+          
+          {dashboards.length === 0 && (
+            <div className={`text-center p-6 text-sm italic border-2 border-dashed rounded-lg ${dk ? 'border-slate-700 text-slate-500' : 'border-slate-300 text-slate-400'}`}>
+              Zatím nebyly vytvořeny žádné dashboardy.
+            </div>
+          )}
+        </div>
       </div>
 
       {/* DANGER ZONE */}
