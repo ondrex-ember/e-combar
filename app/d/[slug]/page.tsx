@@ -94,19 +94,19 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
           </div>
         </div>
 
-        {/* KLADY A ZÁPORY */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
-          
-          {/* KLADY */}
+    {/* KLADY */}
           <div className="bg-emerald-950/20 border border-emerald-900/50 rounded-2xl p-6 shadow-lg">
             <h3 className="text-xl font-bold text-emerald-400 mb-4 flex items-center gap-2">
               <span className="bg-emerald-900/50 p-2 rounded-lg">👍</span> Co zákazníci nejvíce chválí
             </h3>
-            <ul className="space-y-3">
+            <ul className="space-y-4">
               {(evaluation.top_pros || []).map((pro: string, idx: number) => (
                 <li key={idx} className="flex items-start gap-3 text-slate-300">
-                  <span className="text-emerald-500 mt-1">✓</span>
-                  <span className="leading-snug">{pro}</span>
+                  <span className="text-emerald-500 mt-1 shrink-0">✓</span>
+                  {/* Zde je ta magie: line-clamp-5 omezí text na 5 řádků a štědrý limit 800 znaků nás chrání před kódem */}
+                  <span className="leading-relaxed line-clamp-5 text-ellipsis overflow-hidden">
+                    {pro.length > 800 ? pro.substring(0, 800) + '...' : pro}
+                  </span>
                 </li>
               ))}
               {(!evaluation.top_pros || evaluation.top_pros.length === 0) && (
@@ -120,11 +120,14 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
             <h3 className="text-xl font-bold text-rose-400 mb-4 flex items-center gap-2">
               <span className="bg-rose-900/50 p-2 rounded-lg">⚠️</span> Prostor pro zlepšení
             </h3>
-            <ul className="space-y-3">
+            <ul className="space-y-4">
               {(evaluation.top_cons || []).map((con: string, idx: number) => (
                 <li key={idx} className="flex items-start gap-3 text-slate-300">
-                  <span className="text-rose-500 mt-1">✗</span>
-                  <span className="leading-snug">{con}</span>
+                  <span className="text-rose-500 mt-1 shrink-0">✗</span>
+                  {/* Zde je ta magie: line-clamp-5 omezí text na 5 řádků a štědrý limit 800 znaků nás chrání před kódem */}
+                  <span className="leading-relaxed line-clamp-5 text-ellipsis overflow-hidden">
+                    {con.length > 800 ? con.substring(0, 800) + '...' : con}
+                  </span>
                 </li>
               ))}
               {(!evaluation.top_cons || evaluation.top_cons.length === 0 || evaluation.top_cons[0] === 'Bez negativ') && (
