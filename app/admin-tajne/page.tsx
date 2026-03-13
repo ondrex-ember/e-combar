@@ -201,9 +201,10 @@ const handleForceScrape = async (ds: any) => {
       // 4. Balastní tlačítka na webu (Užitečné / Zobrazit více)
       const rxBallast = /hilfreich|mehr anzeigen|useful|show more|pomocny|pokaż więcej|utile|útil|nuttig|hasznos|folositor|användbar|nyttig|hyödyllinen|korisno|lire la suite|leer más|leggi di più|lees meer|tovább|vezi mai|visa mer|vis mer|näytä lisää|prikaži|вижте|užitečn|zobrazit/i;
       
-      // 5. Evropské nadávky a stížnosti (Sentiment 2.0)
-      const rxNegative = /poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|mauvais|pire|cassé|roto|malo|pessimo|rotto|slecht|kapot|rossz|hibás|prost|stricat|dårlig|trasig|huono|rikki|loše|slabo|лошо|счупен/i;
 
+      // 5. Evropské nadávky a stížnosti (Sentiment 2.0) - OPRAVENO BEZ CHAMELEONŮ
+      const rxNegative = /poor|bad|terrible|awful|sadly|spoilt|destroy|broken|late|never|špatn|hrůz|nedoporuč|zklam|vadn|rozbit|schlecht|unscharf|enttäuscht|fehler|probleme|wadliwy|uszkodzony|zepsuty|nie polecam|słabo|źle|masakra|mauvais|pire|cassé|roto|pessimo|rotto|slecht|kapot|rossz|hibás|stricat|dårlig|trasig|huono|rikki|loše|slabo|лошо|счупен/i;
+      
       // 6. Trustpilot specifikum (Datum zkušenosti / Hodnocení)
       const rxTpDate = /Date of experience|Datum zkušenosti|Zkušenost z|Date de|Fecha de|Data dell|Datum van|Data dośw|Data da|Data exp|Tapasztalat|Oplevelses|Erfarenhets|Opplevelses|Kokemuksen|Datum iskus|Дата на/i;
       const rxTpReviewWord = /review|bewertung|recenze|opini|avis|opinión|recensione|beoordeling|értékelés|recenzie|omdöme|anmeldelse|arvostelu|recenzij|отзив/i;
