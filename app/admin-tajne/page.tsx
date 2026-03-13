@@ -741,12 +741,20 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
     <div className={`min-h-screen transition-colors duration-300 ${dk ? 'bg-slate-950' : 'bg-slate-100'}`}>
     <div className={`max-w-6xl mx-auto p-8 font-sans ${dk ? 'text-slate-200' : 'text-slate-800'}`}>
 
-      {/* HEADER */}
-      <div className="flex items-center justify-between mb-8">
-        <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.3</h1>
-        <button onClick={toggleTheme} className={`flex items-center gap-2 px-4 py-2 rounded-full font-bold text-sm border transition-all ${dk ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
-          {dk ? '☀️ Light mode' : '🌙 Dark mode'}
-        </button>
+    {/* HEADER */}
+      <div className="flex items-center justify-between mb-8 pb-6 border-b border-slate-200 dark:border-slate-800">
+        <div>
+          <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.3</h1>
+          <p className="text-slate-500 mt-2">Hlavní velín pro těžbu dat a správu katalogu.</p>
+        </div>
+        <div className="flex items-center gap-4">
+          <a href="/admin-tajne/klienti" className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-xl font-bold transition-colors shadow-lg">
+            👥 Spravovat Klienty (CRM)
+          </a>
+          <button onClick={toggleTheme} className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm border transition-all ${dk ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
+            {dk ? '☀️ Light mode' : '🌙 Dark mode'}
+          </button>
+        </div>
       </div>
       
       {/* HORNÍ ŘADA: E-SHOPY A AGREGÁTORY */}
