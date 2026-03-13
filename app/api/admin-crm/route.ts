@@ -1,5 +1,7 @@
 import { NextResponse } from 'next/server'
 import { createClient } from '@supabase/supabase-js'
+// TOTO JE TEN MAGICKÝ ŘÁDEK: Zakazuje cachování a nutí Next.js načíst data vždy čerstvá!
+export const dynamic = 'force-dynamic'
 
 export async function GET() {
   // Inicializace Supabase s MASTER klíčem (ignoruje RLS)
