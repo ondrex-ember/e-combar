@@ -52,7 +52,7 @@ export async function POST(request: Request) {
       top_pros: evaluation.top_pros,
       top_cons: evaluation.top_cons,
       reviews_count: evaluation.reviews_count,
-      updated_at: new Date().toISOString()
+      created_at: new Date().toISOString()
     }, { onConflict: 'eshop_id, source_name' });
 
     if (evalError) throw evalError;
