@@ -11,9 +11,6 @@ export default function AdminPage() {
   const [selectedAggregator, setSelectedAggregator] = useState('')
   const [newAggregatorName, setNewAggregatorName] = useState('')
 
-  // --- TEST GOLEMA ---
-  const [golemStatus, setGolemStatus] = useState('');
-  const [golemResult, setGolemResult] = useState<any>(null);
 
 // --- OSTRÝ GOLEM ---
   const [golemStatus, setGolemStatus] = useState('');
