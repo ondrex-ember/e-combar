@@ -643,7 +643,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
     }
   }
 
-// --- SDÍLENÉ DASHBOARDY ---
+  // --- SDÍLENÉ DASHBOARDY ---
   const handlePublishView = async () => {
     if (!selectedEshop || !selectedAggregator) {
       alert("❌ Nejdřív vyberte E-shop a Zdroj dat nahoře v roletkách!");
@@ -669,19 +669,10 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
     };
 
     try {
-      // 1. Zjistíme uživatele přímo z prohlížeče
-      const { data: { user } } = await supabase.auth.getUser();
-      
-      if (!user) {
-        setStatus("❌ Chyba: Musíte být přihlášeni.");
-        return;
-      }
-
-      // 2. Zapíšeme přímo do DB (RLS nás teď pustí, protože ví, že jsme Admin)
+      // ⚠️ NATVRDO ZAPISUJEME DO DB BEZ KONTROLY UŽIVATELE
       const { error } = await supabase
         .from('shared_dashboards')
         .insert({
-          profile_id: user.id,
           slug: safeSlug,
           config: currentFilters,
           is_published: true
@@ -691,7 +682,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         if (error.code === '23505') {
           setStatus(`❌ Adresa /d/${safeSlug} už je zabraná. Zkuste jinou.`);
         } else {
-          setStatus(`❌ Chyba: ${error.message}`);
+          setStatus(`❌ Chyba DB: ${error.message}`);
         }
         return;
       }
@@ -701,6 +692,8 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
       setStatus("❌ Kritická chyba při ukládání dashboardu.");
     }
   };
+
+  
   const inputCls = `w-full p-2 border rounded text-sm focus:outline-none focus:ring-2 ${
     isDark ? 'bg-slate-800 border-slate-600 text-slate-200 placeholder-slate-500 focus:ring-indigo-600' : 'bg-white border-slate-200 text-slate-800 placeholder-slate-400 focus:ring-indigo-400'
   }`
