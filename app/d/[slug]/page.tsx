@@ -1,8 +1,18 @@
 import { supabase } from '@/lib/supabase';
 import { notFound } from 'next/navigation';
+import Link from 'next/link'; // PŘIDÁNO PRO PŘECHODY
 
-export default async function SharedDashboardPage({ params }: { params: { slug: string } }) {
+export default async function SharedDashboardPage({ 
+  params,
+  searchParams 
+}: { 
+  params: Promise<{ slug: string }>;
+  searchParams: Promise<{ detail?: string }>;
+}) {
   const { slug } = await params; 
+  // Načteme query parametry (jestli uživatel nechce detail konkrétního e-shopu)
+  const resolvedSearchParams = await searchParams;
+  const detailId = resolvedSearchParams?.detail;
 
   // 1. Přečteme konfiguraci z databáze
   const { data: dashboard, error: dashError } = await supabase
@@ -20,17 +30,16 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
   const isMulti = config.type === 'multi';
 
   // ==========================================
-  // REŽIM A: TIER 4 DASHBOARD (MULTI E-SHOP)
+  // REŽIM A: TIER 4 DASHBOARD (HLAVNÍ MŘÍŽKA)
   // ==========================================
-  if (isMulti) {
+  if (isMulti && !detailId) {
     const items = config.items || [];
     const title = config.title || 'Srovnávací Dashboard';
 
-    // Souběžně stáhneme data pro všechny e-shopy v mřížce
     const fetchedItems = await Promise.all(items.map(async (item: any) => {
       const { data: eshop } = await supabase.from('eshops').select('name, logo_url').eq('id', item.eshop_id).single();
-      const { data: evaluation } = await supabase.from('evaluations').select('*').eq('eshop_id', item.eshop_id).eq('source_name', item.source).single();
-      return { eshop, evaluation, source: item.source };
+      const { data: evaluation } = await supabase.from('evaluations').select('score, top_pros, top_cons').eq('eshop_id', item.eshop_id).eq('source_name', item.source).single();
+      return { eshop, evaluation, source: item.source, eshop_id: item.eshop_id };
     }));
 
     return (
@@ -46,8 +55,8 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-8">
             {fetchedItems.map((item, idx) => {
               if (!item.evaluation) return (
-                <div key={idx} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center text-slate-500 italic">
-                  Data pro {item.eshop?.name || 'Neznámý e-shop'} zatím nejsou k dispozici.
+                <div key={idx} className="bg-slate-900 border border-slate-800 rounded-3xl p-6 text-center text-slate-500 italic flex items-center justify-center">
+                  Data pro {item.eshop?.name || 'ID '+item.eshop_id} zatím chybí.
                 </div>
               );
 
@@ -92,10 +101,10 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
                     </div>
                   </div>
                   
-                  {/* Zatím to nikam nevede, ale je to připraveno pro případný proklik na detail */}
-                  <button className="w-full bg-slate-800 hover:bg-slate-700 text-white font-bold py-3 rounded-xl transition-colors text-sm">
+                  {/* MAGIE: Proklik přidá parametr do URL a zůstane na stejné stránce */}
+                  <Link href={`/d/${slug}?detail=${item.eshop_id}`} className="w-full bg-slate-800 hover:bg-indigo-600 text-white font-bold py-3 rounded-xl transition-colors text-sm text-center block">
                     Detailní analýza
-                  </button>
+                  </Link>
                 </div>
               )
             })}
@@ -109,21 +118,39 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
   }
 
   // ==========================================
-  // REŽIM B: TIER 3 KARTA (SINGLE E-SHOP)
-  // (Toto je váš původní kód, zůstává beze změny pro zpětnou kompatibilitu)
+  // REŽIM B: DETAILNÍ KARTA (Z Tier 3 nebo po prokliku z Mřížky)
   // ==========================================
-  const { eshop_id, source } = config;
+  
+  let targetConfig;
+  
+  // Zjistíme, koho vlastně chceme zobrazit
+  if (isMulti && detailId) {
+    // Bezpečnostní pojistka: Detail jde otevřít jen u těch, co jsou v seznamu!
+    const found = config.items.find((i: any) => i.eshop_id.toString() === detailId);
+    if (!found) return <div className="p-10 text-white text-center">Tento e-shop není součástí dashboardu.</div>;
+    targetConfig = found;
+  } else {
+    // Klasická Tier 3 karta s jedním e-shopem
+    targetConfig = config;
+  }
+
+  const { eshop_id, source } = targetConfig;
 
   const { data: evaluation } = await supabase.from('evaluations').select('*').eq('eshop_id', eshop_id).eq('source_name', source).single();
   const { data: eshop } = await supabase.from('eshops').select('name, logo_url').eq('id', eshop_id).single();
 
   if (!evaluation) {
     return (
-      <main className="min-h-screen bg-slate-950 flex items-center justify-center p-8">
-        <div className="text-center p-10 bg-slate-900 rounded-2xl border border-slate-800">
+      <main className="min-h-screen bg-slate-950 flex flex-col items-center justify-center p-8">
+        <div className="text-center p-10 bg-slate-900 rounded-2xl border border-slate-800 mb-6">
           <h2 className="text-2xl font-bold text-amber-500 mb-2">⏳ Čekáme na data</h2>
-          <p className="text-slate-400">Tento dashboard je nastaven pro e-shop ID: {eshop_id} ({source}), ale zatím pro něj nebyla vypočítána žádná AI analýza.</p>
+          <p className="text-slate-400">Pro {eshop?.name || 'tento e-shop'} zatím nebyla vypočítána žádná analýza.</p>
         </div>
+        {isMulti && (
+          <Link href={`/d/${slug}`} className="text-indigo-400 hover:text-indigo-300 font-bold">
+            ← Zpět na přehled
+          </Link>
+        )}
       </main>
     );
   }
@@ -135,6 +162,16 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
   return (
     <main className="min-h-screen bg-slate-950 text-slate-200 p-4 md:p-8 font-sans">
       <div className="max-w-4xl mx-auto">
+        
+        {/* Pokud jsme tu přes proklik z dashboardu, ukážeme tlačítko Zpět */}
+        {isMulti && (
+          <div className="mb-8">
+            <Link href={`/d/${slug}`} className="inline-flex items-center gap-2 px-4 py-2 bg-slate-900 hover:bg-slate-800 border border-slate-700 rounded-xl text-slate-300 font-bold transition-colors shadow-lg">
+              ← Zpět na srovnávací Dashboard
+            </Link>
+          </div>
+        )}
+
         <header className="mb-8 flex flex-col md:flex-row items-center justify-between border-b border-slate-800 pb-6">
           <div className="flex items-center gap-4 mb-4 md:mb-0">
             {eshop?.logo_url ? (
