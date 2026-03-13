@@ -61,8 +61,9 @@ export default function AdminPage() {
     if (!newEshopName) return
     const slug = newEshopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '')
     const { data, error } = await supabase.from('eshops').insert({ name: newEshopName, slug }).select()
-    if (!error) { setNewEshopName(''); await Data(); if (data) setSelectedEshop(data[0].id.toString()) }
-  }
+    if (!error) { setNewEshopName(''); await Data(); if (data) setSelectedEshop(data[0].id.toString()) 
+    }
+
 
   const handleDeleteEshop = async (id: number, name: string) => {
     if (!confirm(`⚠️ Opravdu chceš smazat e-shop ${name} a VŠECHNA jeho hodnocení?`)) return
