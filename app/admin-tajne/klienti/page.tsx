@@ -17,18 +17,17 @@ export default function AdminClientsPage() {
   const fetchData = async () => {
     setLoading(true)
     
-    // 1. Načteme všechny uživatele (z vaší tabulky profiles, kde máte e-maily a tiery)
-    const { data: profData } = await supabase.from('profiles').select('*').order('created_at', { ascending: false })
-    
-    // 2. Načteme všechny výlohy
-    const { data: dashData } = await supabase.from('shared_dashboards').select('*')
-    
-    // 3. Načteme e-shopy (pro hezké názvy)
-    const { data: eshopData } = await supabase.from('eshops').select('id, name')
+    try {
+      // Voláme naše zabezpečené API místo přímého dotazu do Supabase
+      const res = await fetch('/api/admin-crm')
+      const data = await res.json()
 
-    if (profData) setProfiles(profData)
-    if (dashData) setDashboards(dashData)
-    if (eshopData) setEshops(eshopData)
+      if (data.profiles) setProfiles(data.profiles)
+      if (data.dashboards) setDashboards(data.dashboards)
+      if (data.eshops) setEshops(data.eshops)
+    } catch (err) {
+      setStatus("❌ Nepodařilo se načíst data ze serveru.")
+    }
       
     setLoading(false)
   }
