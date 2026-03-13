@@ -11,6 +11,28 @@ export default function AdminPage() {
   const [selectedAggregator, setSelectedAggregator] = useState('')
   const [newAggregatorName, setNewAggregatorName] = useState('')
 
+  // --- TEST GOLEMA ---
+  const [golemStatus, setGolemStatus] = useState('');
+  const [golemResult, setGolemResult] = useState<any>(null);
+
+  const testGolema = async () => {
+    setGolemStatus('🤖 Golem běží do Heureky...');
+    setGolemResult(null);
+    try {
+      const res = await fetch('/api/golem', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // Tady je ten váš testovací Heureka feed!
+        body: JSON.stringify({ xmlUrl: 'https://www.heureka.cz/direct/dotaznik/export-review.php?key=3b4fe69ac26d667fcdc922951661f649' }) 
+      });
+      const data = await res.json();
+      setGolemResult(data);
+      setGolemStatus(data.success ? '✅ Golem se vrátil s lupem!' : '❌ Golem někde havaroval.');
+    } catch (err) {
+      setGolemStatus('❌ Ztráta spojení s Golemem.');
+    }
+  }
+
   // --- STAVY PRO TVORBU MULTI-DASHBOARDŮ (TIER 4) ---
   const [multiTitle, setMultiTitle] = useState('')
   const [multiSlug, setMultiSlug] = useState('')
@@ -874,6 +896,21 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           </div>
         </div>
       </div>
+      {/* TESTOVACÍ OVLADAČ GOLEMA */}
+        <div className="mb-8 p-6 bg-slate-900 border border-amber-500/50 rounded-xl shadow-lg shadow-amber-900/20">
+          <h2 className="text-xl font-bold text-amber-500 mb-4">🤖 Golem: Laboratoř (Test XML)</h2>
+          <button onClick={testGolema} className="bg-amber-600 hover:bg-amber-500 text-white font-bold py-2 px-6 rounded-lg transition-colors">
+            ⚡ Vypustit Golema na Heureku
+          </button>
+          
+          {golemStatus && <div className="mt-4 font-bold text-slate-300">{golemStatus}</div>}
+          
+          {golemResult && golemResult.success && (
+            <div className="mt-4 p-4 bg-slate-950 border border-slate-800 rounded-lg overflow-auto max-h-64 text-xs font-mono text-emerald-400">
+              <pre>{JSON.stringify(golemResult, null, 2)}</pre>
+            </div>
+          )}
+        </div>
 
       {/* SEKCE 3: DATOVODY (NOVÁ SEKCE) */}
       <div className={`mb-8 p-6 rounded-xl shadow-lg border ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
