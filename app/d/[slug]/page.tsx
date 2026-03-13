@@ -19,7 +19,7 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
 
   const { eshop_id, source } = dashboard.config;
 
-  // 2. Vytáhneme reálná data z tabulky evaluations podle uložených filtrů!
+  // 2. Vytáhneme reálná data z tabulky evaluations podle uložených filtrů
   const { data: evaluation } = await supabase
     .from('evaluations')
     .select('*')
@@ -27,7 +27,7 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
     .eq('source_name', source)
     .single();
 
-  // 3. Vytáhneme detaily o e-shopu (jméno a logo) pro hezkou hlavičku
+  // 3. Vytáhneme detaily o e-shopu (jméno a logo)
   const { data: eshop } = await supabase
     .from('eshops')
     .select('name, logo_url')
@@ -48,7 +48,6 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
 
   // 5. Příprava dat pro zobrazení
   const score = parseFloat(evaluation.score);
-  // Barva skóre podle výše (zelená, oranžová, červená)
   const scoreColor = score >= 8 ? 'text-emerald-400' : score >= 5 ? 'text-amber-400' : 'text-rose-500';
   const lastUpdated = new Date(evaluation.created_at).toLocaleDateString('cs-CZ');
 
@@ -94,7 +93,10 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
           </div>
         </div>
 
-    {/* KLADY */}
+        {/* KLADY A ZÁPORY */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
+          
+          {/* KLADY */}
           <div className="bg-emerald-950/20 border border-emerald-900/50 rounded-2xl p-6 shadow-lg">
             <h3 className="text-xl font-bold text-emerald-400 mb-4 flex items-center gap-2">
               <span className="bg-emerald-900/50 p-2 rounded-lg">👍</span> Co zákazníci nejvíce chválí
@@ -103,7 +105,6 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
               {(evaluation.top_pros || []).map((pro: string, idx: number) => (
                 <li key={idx} className="flex items-start gap-3 text-slate-300">
                   <span className="text-emerald-500 mt-1 shrink-0">✓</span>
-                  {/* Zde je ta magie: line-clamp-5 omezí text na 5 řádků a štědrý limit 800 znaků nás chrání před kódem */}
                   <span className="leading-relaxed line-clamp-5 text-ellipsis overflow-hidden">
                     {pro.length > 800 ? pro.substring(0, 800) + '...' : pro}
                   </span>
@@ -124,7 +125,6 @@ export default async function SharedDashboardPage({ params }: { params: { slug: 
               {(evaluation.top_cons || []).map((con: string, idx: number) => (
                 <li key={idx} className="flex items-start gap-3 text-slate-300">
                   <span className="text-rose-500 mt-1 shrink-0">✗</span>
-                  {/* Zde je ta magie: line-clamp-5 omezí text na 5 řádků a štědrý limit 800 znaků nás chrání před kódem */}
                   <span className="leading-relaxed line-clamp-5 text-ellipsis overflow-hidden">
                     {con.length > 800 ? con.substring(0, 800) + '...' : con}
                   </span>
