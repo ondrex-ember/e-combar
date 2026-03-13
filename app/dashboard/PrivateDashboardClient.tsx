@@ -149,8 +149,9 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
   if (loading && !profile) return <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-slate-950 text-slate-500 font-bold">Načítám laboratoř...</div>
 
   // OPRAVA LOGIKY PRO PREMIUM TIER
-  const isPremium = profile?.subscription_tier === 'premium'
-  const isPro = profile?.subscription_tier === 'pro' || isPremium // Premium klient má automaticky i Pro funkce!
+  const isElite = profile?.subscription_tier === 'elite';
+  const isPremium = profile?.subscription_tier === 'premium' || isElite;
+  const isPro = profile?.subscription_tier === 'pro' || isPremium;
   const t = dictionaries[lang] || dictionaries['cs']
 
   return (
@@ -172,7 +173,15 @@ export default function PrivateDashboardClient({ lang }: { lang: LanguageCode })
                 isPro ? 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800' : 
                 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400 border border-slate-200 dark:border-slate-700'
               }`}>
-                {isPremium ? 'Level 3 (Premium)' : isPro ? 'Level 2 (Pro)' : 'Level 1 (Basic)'}
+                {isElite ? (
+                <span className="text-xs font-black bg-amber-500/20 text-amber-500 px-3 py-1 rounded-full border border-amber-500/50">LEVEL 4 (ELITE)</span>
+                ) : isPremium ? (
+                <span className="text-xs font-black bg-amber-900/50 text-amber-400 px-3 py-1 rounded-full border border-amber-700/50">LEVEL 3 (PREMIUM)</span>
+                ) : isPro ? (
+                <span className="text-xs font-black bg-indigo-900/50 text-indigo-400 px-3 py-1 rounded-full border border-indigo-700/50">LEVEL 2 (PRO)</span>
+                ) : (
+                <span className="text-xs font-black bg-slate-800 text-slate-400 px-3 py-1 rounded-full border border-slate-700">LEVEL 1 (BASIC)</span>
+                )}
               </span>
             </div>
           </div>
