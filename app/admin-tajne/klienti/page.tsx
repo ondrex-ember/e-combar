@@ -18,15 +18,20 @@ export default function AdminClientsPage() {
     setLoading(true)
     
     try {
-      // Voláme naše zabezpečené API místo přímého dotazu do Supabase
       const res = await fetch('/api/admin-crm')
       const data = await res.json()
 
-      if (data.profiles) setProfiles(data.profiles)
-      if (data.dashboards) setDashboards(data.dashboards)
-      if (data.eshops) setEshops(data.eshops)
-    } catch (err) {
-      setStatus("❌ Nepodařilo se načíst data ze serveru.")
+      // Pokud nám server poslal chybovou hlášku, rovnou ji ukážeme!
+      if (data.error) {
+        setStatus(`❌ Chyba API: ${data.error}`)
+      } else {
+        if (data.profiles) setProfiles(data.profiles)
+        if (data.dashboards) setDashboards(data.dashboards)
+        if (data.eshops) setEshops(data.eshops)
+        setStatus("") // Vyčistíme případné staré chybové hlášky
+      }
+    } catch (err: any) {
+      setStatus(`❌ Selhalo spojení se serverem: ${err.message}`)
     }
       
     setLoading(false)
