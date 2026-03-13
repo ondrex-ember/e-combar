@@ -14,21 +14,21 @@ export default function AdminClientsPage() {
     fetchData()
   }, [])
 
-  const fetchData = async () => {
+const fetchData = async () => {
     setLoading(true)
     
     try {
-      const res = await fetch('/api/admin-crm')
+      // 1. PŘIDÁNO: ?t=... a { cache: 'no-store' } brutálně zničí jakoukoliv cache
+      const res = await fetch('/api/admin-crm?t=' + new Date().getTime(), { cache: 'no-store' })
       const data = await res.json()
 
-      // Pokud nám server poslal chybovou hlášku, rovnou ji ukážeme!
       if (data.error) {
         setStatus(`❌ Chyba API: ${data.error}`)
       } else {
         if (data.profiles) setProfiles(data.profiles)
         if (data.dashboards) setDashboards(data.dashboards)
         if (data.eshops) setEshops(data.eshops)
-        setStatus("") // Vyčistíme případné staré chybové hlášky
+        setStatus("") 
       }
     } catch (err: any) {
       setStatus(`❌ Selhalo spojení se serverem: ${err.message}`)
@@ -73,8 +73,8 @@ export default function AdminClientsPage() {
           </Link>
         </div>
 
-        {status && (
-          <div className="mb-6 p-4 rounded-lg bg-emerald-950/30 text-emerald-400 border border-emerald-900 font-bold text-center">
+    {status && (
+          <div className={`mb-6 p-4 rounded-lg font-bold text-center border ${status.includes('❌') ? 'bg-rose-950/30 text-rose-400 border-rose-900' : 'bg-emerald-950/30 text-emerald-400 border-emerald-900'}`}>
             {status}
           </div>
         )}
