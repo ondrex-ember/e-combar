@@ -17,32 +17,36 @@ export default function AdminPage() {
 // --- OSTRÝ GOLEM ---
   const [golemStatus, setGolemStatus] = useState('');
   const [golemEshopId, setGolemEshopId] = useState('');
+  const [golemAggregator, setGolemAggregator] = useState('');
 
-  const testGolema = async () => {
-    if (!golemEshopId) {
-      setGolemStatus('❌ Vyberte prosím e-shop.');
+const testGolema = async () => {
+    if (!golemEshopId || !golemAggregator) {
+      setGolemStatus('❌ Vyberte prosím E-shop i Zdroj (Agregátor).');
       return;
     }
-    setGolemStatus('🤖 Golem běží stahovat, analyzovat a ukládat...');
+    setGolemStatus(`🤖 Golem běží těžit ${golemAggregator}...`);
     
     try {
       const res = await fetch('/api/golem', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ eshop_id: parseInt(golemEshopId) }) // Posíláme jen ID!
+        body: JSON.stringify({ 
+          eshop_id: parseInt(golemEshopId),
+          aggregator: golemAggregator // <-- Nově posíláme i jméno zdroje
+        }) 
       });
       const data = await res.json();
       
       if (data.success) {
-        setGolemStatus(`✅ ${data.message}`);
-        fetchData(); // Refreshne tabulky ve Velínu, abyste viděl nové Skóre
+        setGolemStatus(data.message); // Server nám pošle rovnou formátovanou zprávu
+        fetchData(); 
       } else {
         setGolemStatus(`❌ Chyba: ${data.error}`);
       }
     } catch (err) {
       setGolemStatus('❌ Ztráta spojení s Golemem.');
     }
-  }
+  }}
 
   // --- STAVY PRO TVORBU MULTI-DASHBOARDŮ (TIER 4) ---
   const [multiTitle, setMultiTitle] = useState('')
@@ -931,22 +935,34 @@ export default function AdminPage() {
           </div>
         </div>
       </div>
-      {/* OVLADAČ GOLEMA */}
+{/* OVLADAČ GOLEMA */}
         <div className="mb-8 p-6 bg-slate-900 border border-emerald-500/50 rounded-xl shadow-lg shadow-emerald-900/20">
-          <h2 className="text-xl font-bold text-emerald-500 mb-4">🤖 Centrální vypouštění Golema</h2>
-          <div className="flex gap-4 items-end max-w-xl">
-            <div className="flex-1">
-              <label className="block text-xs text-slate-400 mb-1">Cílový E-shop (Musí mít nastavený XML_FEED v DB):</label>
+          <h2 className="text-xl font-bold text-emerald-500 mb-4">🤖 Centrální vypouštění Golema (API / XML)</h2>
+          <div className="flex flex-col md:flex-row gap-4 items-end max-w-3xl">
+            <div className="flex-1 w-full">
+              <label className="block text-xs text-slate-400 mb-1">Cílový E-shop:</label>
               <select className={inputCls} value={golemEshopId} onChange={e => setGolemEshopId(e.target.value)}>
                 <option value="">-- Vyber E-shop --</option>
                 {eshops.map(e => <option key={e.id} value={e.id}>{e.name}</option>)}
               </select>
             </div>
-            <button onClick={testGolema} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 px-6 rounded-lg transition-colors h-[46px]">
-              ⚡ Spustit cyklus
+            <div className="flex-1 w-full">
+              <label className="block text-xs text-slate-400 mb-1">Zdroj k vytěžení:</label>
+              <select className={inputCls} value={golemAggregator} onChange={e => setGolemAggregator(e.target.value)}>
+                <option value="">-- Vyber Agregátor --</option>
+                <option value="Heureka">Heureka (XML Feed)</option>
+                <option value="Trusted Shops">Trusted Shops (API)</option>
+              </select>
+            </div>
+            <button onClick={testGolema} className="bg-emerald-600 hover:bg-emerald-500 text-white font-bold py-3 px-6 rounded-lg transition-colors h-[46px] w-full md:w-auto">
+              ⚡ Spustit těžbu
             </button>
           </div>
-          {golemStatus && <div className="mt-4 font-bold text-slate-300">{golemStatus}</div>}
+          {golemStatus && (
+            <div className={`mt-4 font-bold ${golemStatus.includes('❌') ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {golemStatus}
+            </div>
+          )}
         </div>
 
       {/* SEKCE 3: DATOVODY (NOVÁ SEKCE) */}
