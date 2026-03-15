@@ -26,9 +26,10 @@ export async function POST(request: Request) {
       
       if (rawReviewsH.length === 0) return NextResponse.json({ error: 'Heureka XML neobsahuje žádné recenze.' }, { status: 400 });
 
-      const dbPayload = rawReviewsH.map(r => ({
+      // ZDE JE OPRAVA (přidáno (r: any))
+      const dbPayload = rawReviewsH.map((r: any) => ({
         eshop_id: eshop.id, original_id: r.original_id, author: r.author, rating: r.rating,
-        pros: r.pros, cons: r.cons, summary: r.text || r.summary, review_date: r.date
+        pros: r.pros, cons: r.cons, summary: r.text || r.summary || '', review_date: r.date
       }));
       await supabase.from('raw_reviews').upsert(dbPayload, { onConflict: 'eshop_id, original_id', ignoreDuplicates: true });
       
@@ -51,9 +52,10 @@ export async function POST(request: Request) {
       
       if (rawReviewsTS.length === 0) return NextResponse.json({ error: 'Trusted Shops API nevrátilo žádné recenze.' }, { status: 400 });
 
-      const dbPayload = rawReviewsTS.map(r => ({
+      // ZDE JE OPRAVA (přidáno (r: any))
+      const dbPayload = rawReviewsTS.map((r: any) => ({
         eshop_id: eshop.id, original_id: r.original_id, author: r.author, rating: r.rating,
-        pros: r.pros, cons: r.cons, summary: r.text || r.summary, review_date: r.date
+        pros: r.pros, cons: r.cons, summary: r.text || r.summary || '', review_date: r.date
       }));
       await supabase.from('raw_reviews').upsert(dbPayload, { onConflict: 'eshop_id, original_id', ignoreDuplicates: true });
       
