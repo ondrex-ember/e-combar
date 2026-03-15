@@ -2,65 +2,75 @@
 import { NextResponse } from 'next/server';
 import { supabase } from '@/lib/supabase';
 import { fetchHeurekaReviews } from '@/lib/golem/heureka';
+import { fetchTrustedShopsReviews } from '@/lib/golem/trustedshops'; 
 import { evaluateReviewsWithoutAI } from '@/lib/golem/evaluator';
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
-    const { eshop_id } = body;
+    const { eshop_id, aggregator } = body;
 
-    if (!eshop_id) return NextResponse.json({ error: 'Chybí eshop_id' }, { status: 400 });
-
-    // 1. Najdeme e-shop v databázi a zjistíme instrukce
-    const { data: eshop, error: eshopError } = await supabase.from('eshops').select('*').eq('id', eshop_id).single();
-    if (eshopError || !eshop) return NextResponse.json({ error: 'E-shop nenalezen' }, { status: 404 });
-    if (eshop.sync_method !== 'XML_FEED' || !eshop.source_url) {
-      return NextResponse.json({ error: 'Tento e-shop nemá nastavený XML_FEED a URL.' }, { status: 400 });
+    if (!eshop_id || !aggregator) {
+      return NextResponse.json({ error: 'Chybí eshop_id nebo zvolený agregátor.' }, { status: 400 });
     }
 
-    console.log(`🤖 Golem startuje těžbu pro: ${eshop.name}`);
+    const { data: eshop, error: eshopError } = await supabase.from('eshops').select('*').eq('id', eshop_id).single();
+    if (eshopError || !eshop) return NextResponse.json({ error: 'E-shop nenalezen' }, { status: 404 });
 
-    // 2. Stáhneme recenze
-    const rawReviews = await fetchHeurekaReviews(eshop.source_url);
-    if (rawReviews.length === 0) return NextResponse.json({ error: 'Žádné recenze ke stažení.' }, { status: 400 });
+    // --- VĚTEV 1: HEUREKA ---
+    if (aggregator === 'Heureka') {
+      if (!eshop.source_url) return NextResponse.json({ error: 'E-shop nemá vyplněnou Heureka XML URL.' }, { status: 400 });
+      
+      console.log(`🤖 Golem stahuje Heureku pro: ${eshop.name}`);
+      const rawReviewsH = await fetchHeurekaReviews(eshop.source_url);
+      
+      if (rawReviewsH.length === 0) return NextResponse.json({ error: 'Heureka XML neobsahuje žádné recenze.' }, { status: 400 });
 
-    // 3. Uložíme je do našeho nového skladu (Surové recenze)
-    // Díky "onConflict" databáze ignoruje ty, které už tam jsou!
-    const dbPayload = rawReviews.map(r => ({
-      eshop_id: eshop.id,
-      original_id: r.original_id,
-      author: r.author,
-      rating: r.rating,
-      pros: r.pros,
-      cons: r.cons,
-      summary: r.text,
-      review_date: r.date
-    }));
+      const dbPayload = rawReviewsH.map(r => ({
+        eshop_id: eshop.id, original_id: r.original_id, author: r.author, rating: r.rating,
+        pros: r.pros, cons: r.cons, summary: r.text || r.summary, review_date: r.date
+      }));
+      await supabase.from('raw_reviews').upsert(dbPayload, { onConflict: 'eshop_id, original_id', ignoreDuplicates: true });
+      
+      const evaluation = evaluateReviewsWithoutAI(rawReviewsH);
+      await supabase.from('evaluations').upsert({
+        eshop_id: eshop.id, source_name: 'HEUREKA (XML)', score: evaluation.score,
+        top_pros: evaluation.top_pros, top_cons: evaluation.top_cons,
+        reviews_count: evaluation.reviews_count, created_at: new Date().toISOString()
+      }, { onConflict: 'eshop_id, source_name' });
+      
+      return NextResponse.json({ success: true, message: `✅ Těžba Heureka úspěšná! Načteno ${evaluation.reviews_count} recenzí. Výsledné skóre: ${evaluation.score}.` });
+    }
 
-    const { error: insertError } = await supabase.from('raw_reviews').upsert(dbPayload, { onConflict: 'eshop_id, original_id', ignoreDuplicates: true });
-    if (insertError) console.error("Chyba při ukládání surových dat:", insertError);
+    // --- VĚTEV 2: TRUSTED SHOPS ---
+    else if (aggregator === 'Trusted Shops') {
+      if (!eshop.ts_id) return NextResponse.json({ error: 'E-shop nemá vyplněné Trusted Shops ID.' }, { status: 400 });
+      
+      console.log(`🤖 Golem stahuje Trusted Shops pro: ${eshop.name}`);
+      const rawReviewsTS = await fetchTrustedShopsReviews(eshop.ts_id);
+      
+      if (rawReviewsTS.length === 0) return NextResponse.json({ error: 'Trusted Shops API nevrátilo žádné recenze.' }, { status: 400 });
 
-    // 4. Matematicky vyhodnotíme Skóre a texty (bez AI)
-    const evaluation = evaluateReviewsWithoutAI(rawReviews);
+      const dbPayload = rawReviewsTS.map(r => ({
+        eshop_id: eshop.id, original_id: r.original_id, author: r.author, rating: r.rating,
+        pros: r.pros, cons: r.cons, summary: r.text || r.summary, review_date: r.date
+      }));
+      await supabase.from('raw_reviews').upsert(dbPayload, { onConflict: 'eshop_id, original_id', ignoreDuplicates: true });
+      
+      const evaluation = evaluateReviewsWithoutAI(rawReviewsTS);
+      await supabase.from('evaluations').upsert({
+        eshop_id: eshop.id, source_name: 'TRUSTED SHOPS (API)', 
+        score: evaluation.score, top_pros: evaluation.top_pros, top_cons: evaluation.top_cons,
+        reviews_count: evaluation.reviews_count, created_at: new Date().toISOString()
+      }, { onConflict: 'eshop_id, source_name' });
 
-    // 5. Uložíme finální výsledek do tabulky Evaluations (pro Dashboardy)
-    // Předpokládáme zdroj 'Heureka' (podle toho, jak to máte v DB aggregators)
-    const { error: evalError } = await supabase.from('evaluations').upsert({
-      eshop_id: eshop.id,
-      source_name: 'Heureka XML', 
-      score: evaluation.score,
-      top_pros: evaluation.top_pros,
-      top_cons: evaluation.top_cons,
-      reviews_count: evaluation.reviews_count,
-      created_at: new Date().toISOString()
-    }, { onConflict: 'eshop_id, source_name' });
-
-    if (evalError) throw evalError;
-
-    return NextResponse.json({
-      success: true,
-      message: `Těžba a analýza úspěšná! Načteno ${evaluation.reviews_count} recenzí. Výsledné skóre: ${evaluation.score}.`
-    });
+      return NextResponse.json({ success: true, message: `✅ Těžba Trusted Shops úspěšná! Načteno ${evaluation.reviews_count} recenzí. Výsledné skóre: ${evaluation.score}.` });
+    }
+    
+    // --- VĚTEV OSTATNÍ ---
+    else {
+      return NextResponse.json({ error: `Agregátor ${aggregator} zatím nemá naprogramovaný API můstek.` }, { status: 400 });
+    }
 
   } catch (error: any) {
     console.error("❌ Golem Error:", error);
