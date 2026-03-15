@@ -47,7 +47,7 @@ export async function POST(request: Request) {
     // Předpokládáme zdroj 'Heureka' (podle toho, jak to máte v DB aggregators)
     const { error: evalError } = await supabase.from('evaluations').upsert({
       eshop_id: eshop.id,
-      source_name: 'Heureka', 
+      source_name: 'Heureka XML', 
       score: evaluation.score,
       top_pros: evaluation.top_pros,
       top_cons: evaluation.top_cons,
