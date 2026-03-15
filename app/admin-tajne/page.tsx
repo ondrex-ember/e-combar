@@ -855,9 +855,7 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         </div>
       </div>
       
-      {/* HORNÍ ŘADA: E-SHOPY A AGREGÁTORY */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
-        {/* SEKCE 1: SPRÁVA E-SHOPŮ */}
+     {/* SEKCE 1: SPRÁVA E-SHOPŮ */}
         <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
           <h2 className={`font-bold text-lg mb-4 font-serif italic ${dk ? 'text-blue-400' : 'text-blue-600'}`}>1. Katalog subjektů</h2>
           
@@ -867,14 +865,21 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
             </h3>
             <div className="space-y-3">
               <input type="text" placeholder="Název e-shopu" className={inputCls} value={editingEshop ? editingEshop.name : newEshopName} onChange={e => editingEshop ? setEditingEshop({...editingEshop, name: e.target.value}) : setNewEshopName(e.target.value)} />
+              
               <input type="text" placeholder="URL domovské stránky (https://...)" className={inputCls} value={editingEshop?.homepage_url || ''} onChange={e => setEditingEshop({...editingEshop, homepage_url: e.target.value})} />
               <input type="text" placeholder="URL Loga (čtverec ideálně)" className={inputCls} value={editingEshop?.logo_url || ''} onChange={e => setEditingEshop({...editingEshop, logo_url: e.target.value})} />
+
+              {/* NOVÁ POLE PRO HEUREKU (XML + Veřejný profil) */}
+              <input type="text" placeholder="Heureka XML Feed (Tajná URL pro Golema)" className={inputCls} value={editingEshop ? (editingEshop.source_url || '') : newEshopXmlUrl} onChange={e => editingEshop ? setEditingEshop({...editingEshop, source_url: e.target.value}) : setNewEshopXmlUrl(e.target.value)} />
+              <input type="text" placeholder="Veřejný profil Heureka (URL pro návštěvníky)" className={inputCls} value={editingEshop ? (editingEshop.public_url || '') : newEshopPublicUrl} onChange={e => editingEshop ? setEditingEshop({...editingEshop, public_url: e.target.value}) : setNewEshopPublicUrl(e.target.value)} />
+
               {editingEshop && (
                 <label className={`flex items-center gap-2 mt-2 text-sm font-bold ${dk ? 'text-slate-300' : 'text-slate-700'}`}>
                   <input type="checkbox" checked={editingEshop.is_public !== false} onChange={e => setEditingEshop({...editingEshop, is_public: e.target.checked})} className="w-4 h-4 text-emerald-600 rounded bg-slate-900 border-slate-700 focus:ring-emerald-500" />
                   👁️ Veřejný subjekt (Zobrazit na hlavní stránce)
                 </label>
               )}
+              
               <div className="flex gap-2 pt-2">
                 {editingEshop ? (
                   <>
