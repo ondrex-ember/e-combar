@@ -6,6 +6,8 @@ export default function AdminPage() {
   const [eshops, setEshops] = useState<any[]>([])
   const [selectedEshop, setSelectedEshop] = useState('')
   const [newEshopName, setNewEshopName] = useState('')
+  const [newEshopXmlUrl, setNewEshopXmlUrl] = useState('');
+  const [newEshopPublicUrl, setNewEshopPublicUrl] = useState('');
   
   const [aggregators, setAggregators] = useState<any[]>([])
   const [selectedAggregator, setSelectedAggregator] = useState('')
@@ -98,14 +100,29 @@ export default function AdminPage() {
   const handleAddEshop = async () => {
     if (!newEshopName) return
     const slug = newEshopName.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/(^-|-$)+/g, '')
-    const { data, error } = await supabase.from('eshops').insert({ name: newEshopName, slug }).select()
-    if (!error) { setNewEshopName(''); await fetchData(); if (data) setSelectedEshop(data[0].id.toString()) }
+    
+    // Novinka: Rovnou pošleme i XML a veřejnou URL, pokud jsou vyplněné
+    const { data, error } = await supabase.from('eshops').insert({ 
+      name: newEshopName, 
+      slug,
+      source_url: newEshopXmlUrl || null,
+      public_url: newEshopPublicUrl || null,
+      sync_method: newEshopXmlUrl ? 'XML_FEED' : 'MANUAL' // Automatické přepnutí
+    }).select()
+    
+    if (!error) { 
+      setNewEshopName(''); 
+      setNewEshopXmlUrl(''); // Vyčištění políčka
+      setNewEshopPublicUrl(''); // Vyčištění políčka
+      await fetchData(); 
+      if (data) setSelectedEshop(data[0].id.toString()) 
+    }
   }
-
 
   const handleDeleteEshop = async (id: number, name: string) => {
     if (!confirm(`⚠️ Opravdu chceš smazat e-shop ${name} a VŠECHNA jeho hodnocení?`)) return
     setStatus('Mažu e-shop...')
+    // Golemova data v raw_reviews se smažou sama díky ON DELETE CASCADE v databázi
     await supabase.from('evaluations').delete().eq('eshop_id', id)
     await supabase.from('data_sources').delete().eq('eshop_id', id)
     await supabase.from('eshops').delete().eq('id', id)
@@ -118,7 +135,11 @@ export default function AdminPage() {
       name: editingEshop.name,
       homepage_url: editingEshop.homepage_url,
       logo_url: editingEshop.logo_url,
-      is_public: editingEshop.is_public
+      is_public: editingEshop.is_public,
+      // Novinka: Ukládáme XML a veřejnou URL i při úpravě e-shopu
+      source_url: editingEshop.source_url,
+      public_url: editingEshop.public_url,
+      sync_method: editingEshop.source_url ? 'XML_FEED' : 'MANUAL'
     }).eq('id', editingEshop.id)
 
     if (!error) {
@@ -138,7 +159,7 @@ export default function AdminPage() {
     if (!confirm(`🗑️ Opravdu smazat zdroj ${name}?`)) return
     await supabase.from('aggregators').delete().eq('id', id)
     setSelectedAggregator(''); fetchData();
-  }
+  }}
 
   
 
