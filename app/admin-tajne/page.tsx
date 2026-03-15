@@ -854,7 +854,8 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           </button>
         </div>
       </div>
-      
+      {/* HORNÍ ŘADA: E-SHOPY A AGREGÁTORY */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8 mb-8">
      {/* SEKCE 1: SPRÁVA E-SHOPŮ */}
         <div className={`p-6 rounded-xl border shadow-sm ${dk ? 'bg-slate-900 border-slate-800' : 'bg-white border-slate-200'}`}>
           <h2 className={`font-bold text-lg mb-4 font-serif italic ${dk ? 'text-blue-400' : 'text-blue-600'}`}>1. Katalog subjektů</h2>
