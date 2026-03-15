@@ -23,8 +23,8 @@ export function evaluateReviewsWithoutAI(reviews: any[]) {
     return unique.sort((a, b) => b.length - a.length).slice(0, count);
   };
 
-  const finalPros = pickTopTexts(allPros, 2);
-  const finalCons = pickTopTexts(allCons, 2);
+  const finalPros = pickTopTexts(allPros, 10);
+  const finalCons = pickTopTexts(allCons, 10);
 
   if (finalCons.length === 0) finalCons.push("Nebyly zjištěny žádné opakující se problémy.");
   if (finalPros.length === 0) finalPros.push("Zákazníci neuvádějí žádné konkrétní klady.");
