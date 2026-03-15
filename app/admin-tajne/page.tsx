@@ -159,7 +159,7 @@ export default function AdminPage() {
     if (!confirm(`🗑️ Opravdu smazat zdroj ${name}?`)) return
     await supabase.from('aggregators').delete().eq('id', id)
     setSelectedAggregator(''); fetchData();
-  }}
+  } // <-- ZDE BYLA PRVNÍ OPRAVA (SMAZÁNA ZÁVORKA NAVÍC)
 
   
 
@@ -196,7 +196,7 @@ export default function AdminPage() {
     fetchData()
   }
 
-const handleForceScrape = async (ds: any) => {
+  const handleForceScrape = async (ds: any) => {
     if (!ds.source_url || !ds.eshop_id || !ds.aggregator_name) {
       setStatus('❌ Datovodu chybí parametry pro těžbu.')
       return
@@ -273,6 +273,7 @@ const handleForceScrape = async (ds: any) => {
       fetchData(); 
     }
   }
+  
   // --- TVORBA MULTI-DASHBOARDŮ (TIER 4) ---
   const handleAddMultiItem = () => {
     if (!multiEshop || !multiSource) return;
@@ -344,7 +345,7 @@ const handleForceScrape = async (ds: any) => {
       const rxTpDate = /Date of experience|Datum zkušenosti|Zkušenost z|Date de|Fecha de|Data dell|Datum van|Data dośw|Data da|Data exp|Tapasztalat|Oplevelses|Erfarenhets|Opplevelses|Kokemuksen|Datum iskus|Дата на/i;
       const rxTpReviewWord = /review|bewertung|recenze|opini|avis|opinión|recensione|beoordeling|értékelés|recenzie|omdöme|anmeldelse|arvostelu|recenzij|отзив/i;
 
-if (sourceName.includes('heureka')) {
+      if (sourceName.includes('heureka')) {
         // CZ/SK: Ignorujeme texty nad recenzemi
         let cleanText = rawText.replace(/Zobrazit další recenze[\s\S]*/i, '');
         cleanText = cleanText.replace(/Zobraziť ďalšie recenzie[\s\S]*/i, '');
@@ -405,7 +406,7 @@ if (sourceName.includes('heureka')) {
           }
         });
       }
-else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
+      else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
         // ZBOŽÍ.CZ SEKÁČEK: Každý blok končí slovem "Nahlásit"
         const blocks = rawText.split(/Nahlásit/i);
 
@@ -519,8 +520,6 @@ else if (sourceName.includes('zbozi') || sourceName.includes('zboží')) {
           }
         });
       }
-
-
 
 // ==========================================
       // ZDROJ 1: GOOGLE PLAY STORE (EURO MASTER v4.10)
