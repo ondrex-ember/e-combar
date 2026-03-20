@@ -99,9 +99,64 @@ export default function AdsAnalyzerPage() {
 
   const getCampaignType = (campaignName: string): 'CW' | 'ST' | 'GN' | 'Other' => {
     const upper = campaignName.toUpperCase();
-    if (upper.startsWith('CW ') || upper.startsWith('CW_') || upper.startsWith('CW-') || upper.startsWith('CW|')) return 'CW';
-    if (upper.startsWith('ST ') || upper.startsWith('ST_') || upper.startsWith('ST-') || upper.startsWith('ST|')) return 'ST';
-    if (upper.startsWith('GN ') || upper.startsWith('GN_') || upper.startsWith('GN-') || upper.startsWith('GN|')) return 'GN';
+    
+    // Brand campaigns - CW prefix or brand-related keywords
+    const brandPatterns = [
+      /^CW[\s_\-|]/i,           // CW prefix
+      /\bBRAND\b/i,             // Brand keyword
+      /\bCEWE\b/i,              // CEWE brand
+      /\bBRD\b/i,               // BRD abbreviation
+      /\bZNACKA\b/i,            // Značka (CZ)
+      /\bZNAčKA\b/i,            // Značka (with accent)
+      /\bMARKA\b/i,             // Marka (SK/PL)
+      /\bMARQUE\b/i,            // Marque (FR)
+      /\bMARCA\b/i              // Marca (IT/ES)
+    ];
+    
+    // Strategic campaigns - ST prefix or strategic keywords
+    const strategicPatterns = [
+      /^ST[\s_\-|]/i,           // ST prefix
+      /\bSTRATEGIC\b/i,         // Strategic (EN)
+      /\bSTRATEGICKE\b/i,       // Strategické (CZ)
+      /\bSTRATEGICKÉ\b/i,       // Strategické (with accent)
+      /\bSTRATEGICKY\b/i,       // Strategický (CZ variant)
+      /\bSTR\b/i,               // STR abbreviation
+      /\bSTRAT\b/i,             // STRAT abbreviation
+      /\bSTRATEGY\b/i,          // Strategy (EN)
+      /\bSTRATEGIE\b/i,         // Strategie (CZ/DE)
+      /\bSTRATEGIA\b/i          // Strategia (SK/PL/IT)
+    ];
+    
+    // Generic campaigns - GN prefix or generic keywords
+    const genericPatterns = [
+      /^GN[\s_\-|]/i,           // GN prefix
+      /\bGENERIC\b/i,           // Generic (EN)
+      /\bGENERAL\b/i,           // General (EN/ES)
+      /\bOBECNE\b/i,            // Obecné (CZ)
+      /\bOBECNÉ\b/i,            // Obecné (with accent)
+      /\bOBECNY\b/i,            // Obecný (CZ variant)
+      /\bOBECNA\b/i,            // Obecná (CZ feminine)
+      /\bALLGEMEIN\b/i,         // Allgemein (DE)
+      /\bGENERALE\b/i,          // Generale (IT)
+      /\bGENERICKY\b/i,         // Generický (SK)
+      /\bGENERALNY\b/i          // Generalny (PL)
+    ];
+    
+    // Check brand patterns first (highest priority)
+    if (brandPatterns.some(pattern => pattern.test(upper))) {
+      return 'CW';
+    }
+    
+    // Check strategic patterns
+    if (strategicPatterns.some(pattern => pattern.test(upper))) {
+      return 'ST';
+    }
+    
+    // Check generic patterns
+    if (genericPatterns.some(pattern => pattern.test(upper))) {
+      return 'GN';
+    }
+    
     return 'Other';
   }
 
@@ -493,7 +548,7 @@ export default function AdsAnalyzerPage() {
           <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-blue-400 to-indigo-400 mb-3">
             Advanced Ad Copy Analyzer
           </h1>
-          <p className="text-slate-400 text-lg">Upload your ad-level export. I will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
+          <p className="text-slate-400 text-lg">Upload your ad-level export. AI will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
         </div>
 
         {/* UPLOAD SECTION */}
