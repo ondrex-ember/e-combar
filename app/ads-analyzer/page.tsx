@@ -167,6 +167,10 @@ export default function AdsAnalyzerPage() {
   const [uspAnalysis, setUspAnalysis] = useState<USPAnalysis[]>([])
   const [topCombinations, setTopCombinations] = useState<AssetCombination[]>([])
   const [budgetInsights, setBudgetInsights] = useState<BudgetInsight[]>([])
+  const [brandKeywords, setBrandKeywords] = useState<string[]>([])
+  const [detectedBrands, setDetectedBrands] = useState<string[]>([])
+  const [brandDetectionMode, setBrandDetectionMode] = useState<'manual' | 'combined'>('manual')
+  const [brandDetectionStatus, setBrandDetectionStatus] = useState<'none' | 'manual' | 'auto' | 'confirmed'>('none')
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -211,6 +215,52 @@ export default function AdsAnalyzerPage() {
   const analyzeBrand = (text: string): 'Brand' | 'Non-Brand' => {
     const brandScore = (text.match(brandPatterns) || []).length;
     return brandScore > 0 ? 'Brand' : 'Non-Brand';
+  }
+
+  // Extract brand from domain
+  const extractBrandFromURL = (url: string): string | null => {
+    if (!url || url === '--') return null;
+    try {
+      const urlObj = new URL(url.startsWith('http') ? url : `https://${url}`);
+      const domain = urlObj.hostname.toLowerCase();
+      
+      // Remove www., shop., store. etc
+      const cleanDomain = domain.replace(/^(www|shop|store|order|buy)\./i, '');
+      
+      // Extract brand name (first part before TLD)
+      // e.g., cewe.pl → cewe, nike.com → nike
+      const brandMatch = cleanDomain.match(/^([a-z0-9-]+)\./i);
+      return brandMatch ? brandMatch[1] : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Improved brand analysis using user keywords or auto-detected brands
+  const analyzeBrandSmart = (headlines: string[]): 'Brand' | 'Non-Brand' => {
+    // Determine which keywords to use based on mode
+    let keywords: string[] = [];
+    
+    if (brandDetectionMode === 'manual') {
+      // Mode 1: Only user-provided keywords
+      keywords = brandKeywords.length > 0 ? brandKeywords : detectedBrands;
+    } else {
+      // Mode 2: Combined (user keywords + detected brands)
+      const combined = [...brandKeywords, ...detectedBrands];
+      keywords = Array.from(new Set(combined)); // Remove duplicates
+    }
+    
+    if (keywords.length === 0) {
+      // Fallback to old logic if no keywords available
+      const headlineText = headlines.join(' ');
+      return analyzeBrand(headlineText);
+    }
+    
+    // Search only in headlines (not descriptions)
+    const headlineText = headlines.join(' ').toLowerCase();
+    const hasBrand = keywords.some(kw => headlineText.includes(kw.toLowerCase()));
+    
+    return hasBrand ? 'Brand' : 'Non-Brand';
   }
 
   const getCampaignType = (campaignName: string): 'CW' | 'ST' | 'GN' | 'Other' => {
@@ -453,7 +503,8 @@ export default function AdsAnalyzerPage() {
           convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate'),
           cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc'),
           currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency'),
-          adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength'))
+          adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength')),
+          finalUrl: headers.findIndex(h => h === 'final url' || h === 'final_url')
         }
 
         // Detect currency from currency code column if available
@@ -510,6 +561,31 @@ export default function AdsAnalyzerPage() {
         // Track ROAS format for first few rows (debugging)
         let roasFormatDetected = '';
         let roasSampleChecked = false;
+        
+        // Auto-detect brand keywords from URLs (if user hasn't provided any)
+        const detectedBrandSet = new Set<string>();
+        if (brandKeywords.length === 0 && colMap.finalUrl !== -1) {
+          // Sample first 50 rows to detect brands from URLs
+          for (let i = headerIndex + 1; i < Math.min(headerIndex + 50, rows.length); i++) {
+            const cols = parseCSVLine(rows[i]);
+            const url = cols[colMap.finalUrl];
+            if (url && url !== '--') {
+              const brand = extractBrandFromURL(url);
+              if (brand && brand.length > 2) { // Min 3 chars
+                detectedBrandSet.add(brand);
+              }
+            }
+          }
+          
+          // Set detected brands (max 5 unique)
+          const detected = Array.from(detectedBrandSet).slice(0, 5);
+          if (detected.length > 0) {
+            setDetectedBrands(detected);
+            setBrandDetectionStatus('auto');
+          }
+        } else if (brandKeywords.length > 0) {
+          setBrandDetectionStatus('manual');
+        }
 
         const descriptionCols = headers.reduce((acc, h, idx) => {
           if (h.includes('description') && !h.includes('position')) acc.push(idx);
@@ -801,10 +877,10 @@ export default function AdsAnalyzerPage() {
             }
           });
 
-          // Analyze tone
+          // Analyze tone and brand
           let adText = [...headlines, ...descriptions].join(' ');
           const tone = analyzeTone(adText);
-          const brand = analyzeBrand(adText);
+          const brand = analyzeBrandSmart(headlines); // Use smart detection based on headlines only
           const campaignType = getCampaignType(campName);
 
           // Aggregate by tone per campaign type
@@ -1161,6 +1237,125 @@ export default function AdsAnalyzerPage() {
           <p className="text-slate-400 text-lg">Upload your ad-level export. I will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
         </div>
 
+        {/* BRAND KEYWORDS INPUT */}
+        <div className="bg-gradient-to-r from-purple-950/30 to-blue-950/30 border border-purple-800/50 p-6 rounded-2xl mb-6">
+          <div className="flex items-start gap-4">
+            <div className="text-3xl">🏷️</div>
+            <div className="flex-1">
+              <h3 className="text-lg font-bold text-white mb-2">Brand Keywords (Optional)</h3>
+              <p className="text-sm text-slate-400 mb-4">
+                Define your brand keywords to improve Brand Presence analysis. Max 5 keywords, comma-separated.
+                {detectedBrands.length > 0 && brandKeywords.length === 0 && (
+                  <span className="block mt-2 text-purple-300">
+                    💡 Auto-detected from URLs: <strong>{detectedBrands.join(', ')}</strong>
+                  </span>
+                )}
+              </p>
+              <div className="flex gap-3 mb-4">
+                <input
+                  type="text"
+                  placeholder="e.g., CEWE, fotokniha, fotosvět"
+                  value={brandKeywords.join(', ')}
+                  onChange={(e) => {
+                    const keywords = e.target.value
+                      .split(',')
+                      .map(k => k.trim())
+                      .filter(k => k.length > 0)
+                      .slice(0, 5); // Max 5
+                    setBrandKeywords(keywords);
+                    if (keywords.length > 0) {
+                      setBrandDetectionStatus('manual');
+                    }
+                  }}
+                  className="flex-1 px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none"
+                />
+                {detectedBrands.length > 0 && brandKeywords.length === 0 && (
+                  <button
+                    onClick={() => {
+                      setBrandKeywords(detectedBrands);
+                      setBrandDetectionStatus('confirmed');
+                    }}
+                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium transition-colors"
+                  >
+                    Use Auto-detected
+                  </button>
+                )}
+              </div>
+              
+              {/* Detection Mode Radio Buttons */}
+              {brandKeywords.length > 0 && (
+                <div className="mb-4 p-3 bg-slate-900/50 rounded-lg border border-slate-700">
+                  <p className="text-xs font-bold text-slate-400 mb-2">DETECTION MODE:</p>
+                  <div className="space-y-2">
+                    <label className="flex items-start gap-3 cursor-pointer group">
+                      <input
+                        type="radio"
+                        name="brandMode"
+                        value="manual"
+                        checked={brandDetectionMode === 'manual'}
+                        onChange={() => setBrandDetectionMode('manual')}
+                        className="mt-0.5 text-purple-600 focus:ring-purple-500"
+                      />
+                      <div className="flex-1">
+                        <div className="text-sm font-medium text-white group-hover:text-purple-300 transition-colors">
+                          Only from field above
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          Use only: <span className="text-purple-400">{brandKeywords.join(', ')}</span>
+                        </div>
+                      </div>
+                    </label>
+                    <label className="flex items-start gap-3 cursor-pointer group">
+                      <input
+                        type="radio"
+                        name="brandMode"
+                        value="combined"
+                        checked={brandDetectionMode === 'combined'}
+                        onChange={() => setBrandDetectionMode('combined')}
+                        className="mt-0.5 text-purple-600 focus:ring-purple-500"
+                      />
+                      <div className="flex-1">
+                        <div className="text-sm font-medium text-white group-hover:text-purple-300 transition-colors">
+                          Combined (field + domain)
+                        </div>
+                        <div className="text-xs text-slate-500">
+                          {detectedBrands.length > 0 ? (
+                            <>Use both: <span className="text-purple-400">{brandKeywords.join(', ')}</span> + <span className="text-blue-400">{detectedBrands.join(', ')}</span></>
+                          ) : (
+                            <>Will combine with auto-detected brands from URLs after upload</>
+                          )}
+                        </div>
+                      </div>
+                    </label>
+                  </div>
+                </div>
+              )}
+              
+              {/* Active Keywords Display */}
+              {brandKeywords.length > 0 && (
+                <div className="mt-3 flex items-center gap-2 text-xs">
+                  <span className="text-green-400">✓ Active:</span>
+                  {brandKeywords.map((kw, idx) => (
+                    <span key={idx} className="px-2 py-1 bg-purple-900/50 text-purple-300 rounded">
+                      {kw}
+                    </span>
+                  ))}
+                  {brandDetectionMode === 'combined' && detectedBrands.length > 0 && (
+                    <>
+                      <span className="text-slate-500">+</span>
+                      {detectedBrands.map((kw, idx) => (
+                        <span key={idx} className="px-2 py-1 bg-blue-900/50 text-blue-300 rounded">
+                          {kw}
+                        </span>
+                      ))}
+                    </>
+                  )}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
         {/* UPLOAD SECTION */}
         <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl mb-8 shadow-xl">
           <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-slate-700 border-dashed rounded-xl cursor-pointer hover:bg-slate-800 transition-colors group">
@@ -1266,6 +1461,21 @@ export default function AdsAnalyzerPage() {
                   {!metadata.hasPositions && (
                     <div className="mt-2 p-2 bg-orange-900/20 border border-orange-800/30 rounded text-xs text-orange-300">
                       <strong>○ Position Analysis Unavailable:</strong> Include headline position columns for position performance insights.
+                    </div>
+                  )}
+                  {brandDetectionStatus === 'none' && (
+                    <div className="mt-2 p-2 bg-red-900/20 border border-red-800/30 rounded text-xs text-red-300">
+                      <strong>⚠️ Brand Keywords Not Defined:</strong> Brand Presence analysis will use fallback detection. Define brand keywords above for accurate results.
+                    </div>
+                  )}
+                  {brandDetectionStatus === 'auto' && (
+                    <div className="mt-2 p-2 bg-blue-900/20 border border-blue-800/30 rounded text-xs text-blue-300">
+                      <strong>ℹ️ Auto-detected Brands:</strong> {detectedBrands.join(', ')}. Click "Use Auto-detected" above to confirm or define your own.
+                    </div>
+                  )}
+                  {brandDetectionStatus === 'confirmed' && (
+                    <div className="mt-2 p-2 bg-green-900/20 border border-green-800/30 rounded text-xs text-green-300">
+                      <strong>✓ Brand Detection Active:</strong> Using {brandKeywords.join(', ')} for Brand Presence analysis.
                     </div>
                   )}
                 </div>
