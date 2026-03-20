@@ -985,10 +985,41 @@ export default function AdsAnalyzerPage() {
           if (headlines.length > 0 && clicks > 0) {
             const currentConvRate = (conv / clicks) * 100;
             if (currentConvRate > bestCategoryExamples[campaignType][category].convRate) {
+              // Find headline that actually contains category keyword (for Brand/Non-Brand and custom categories)
+              let exampleHeadline = headlines[0]; // fallback to first headline
+              
+              if (category === 'Brand' && detected.length > 0) {
+                // Find headline that contains brand keyword
+                const brandHeadline = headlines.find(h => 
+                  detected.some(kw => h.toLowerCase().includes(kw.toLowerCase()))
+                );
+                exampleHeadline = brandHeadline || headlines[0];
+              } else if (category === 'Non-Brand' && detected.length > 0) {
+                // Find headline that does NOT contain brand keyword
+                const nonBrandHeadline = headlines.find(h => 
+                  !detected.some(kw => h.toLowerCase().includes(kw.toLowerCase()))
+                );
+                exampleHeadline = nonBrandHeadline || headlines[0];
+              } else {
+                // For custom categories, find headline with category keyword
+                const customCat = customCategories.find(c => c.name === category);
+                if (customCat && customCat.keywords.length > 0) {
+                  const categoryHeadline = headlines.find(h =>
+                    customCat.keywords.some(kw => h.toLowerCase().includes(kw.toLowerCase()))
+                  );
+                  exampleHeadline = categoryHeadline || headlines[0];
+                }
+              }
+              
               bestCategoryExamples[campaignType][category] = {
-                headline: headlines[0],
+                headline: exampleHeadline,
                 convRate: currentConvRate
               };
+              
+              // Debug: Log first few category examples
+              if (processedRows < 3) {
+                console.log(`Best ${category} example updated:`, exampleHeadline.substring(0, 50), `(Conv Rate: ${currentConvRate.toFixed(2)}%)`);
+              }
             }
           }
 
