@@ -548,7 +548,7 @@ export default function AdsAnalyzerPage() {
           <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-blue-400 to-indigo-400 mb-3">
             Advanced Ad Copy Analyzer
           </h1>
-          <p className="text-slate-400 text-lg">Upload your ad-level export. AI will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
+          <p className="text-slate-400 text-lg">Upload your ad-level export. I will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
         </div>
 
         {/* UPLOAD SECTION */}
