@@ -55,10 +55,95 @@ interface LengthBucket {
   adCount: number;
 }
 
+interface CTAPerformance {
+  cta: string;
+  category: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
+interface NumbersAnalysis {
+  hasNumbers: boolean;
+  label: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
+interface QuestionAnalysis {
+  isQuestion: boolean;
+  label: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
+interface AdStrengthAnalysis {
+  strength: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  cost: number;
+  cpa: number;
+  adCount: number;
+}
+
+interface USPAnalysis {
+  usp: string;
+  category: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
+interface AssetCombination {
+  headline: string;
+  description: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  cost: number;
+  cpa: number;
+}
+
+interface BudgetInsight {
+  type: 'wasted' | 'scaling';
+  assetText: string;
+  assetType: 'headline' | 'description';
+  clicks: number;
+  cost: number;
+  conversions: number;
+  convRate: number;
+  cpa: number;
+  recommendation: string;
+}
+
 interface ReportMetadata {
   dateRange: string;
   currency: string;
   totalRows: number;
+  hasConversions: boolean;
+  hasRevenue: boolean;
+  revenueSource: 'roas' | 'conv_value' | 'none';
+  hasPositions: boolean;
+  hasAdStrength: boolean;
 }
 
 interface CampaignTypeData {
@@ -75,6 +160,13 @@ export default function AdsAnalyzerPage() {
   const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
   const [headlinePositions, setHeadlinePositions] = useState<PositionPerformance[]>([])
   const [headlineLengths, setHeadlineLengths] = useState<LengthBucket[]>([])
+  const [ctaPerformance, setCtaPerformance] = useState<CTAPerformance[]>([])
+  const [numbersAnalysis, setNumbersAnalysis] = useState<NumbersAnalysis[]>([])
+  const [questionAnalysis, setQuestionAnalysis] = useState<QuestionAnalysis[]>([])
+  const [adStrengthData, setAdStrengthData] = useState<AdStrengthAnalysis[]>([])
+  const [uspAnalysis, setUspAnalysis] = useState<USPAnalysis[]>([])
+  const [topCombinations, setTopCombinations] = useState<AssetCombination[]>([])
+  const [budgetInsights, setBudgetInsights] = useState<BudgetInsight[]>([])
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -184,6 +276,75 @@ export default function AdsAnalyzerPage() {
     return 'Other';
   }
 
+  // CTA Detection
+  const detectCTA = (text: string): { found: boolean; cta: string; category: string } => {
+    const ctaPatterns = [
+      // Action CTAs
+      { pattern: /\b(kup|buy|koupit|kupit|kupte|purchase|acheter|kaufen|comprar|comprare|kupić|vásárol)\b/gi, cta: 'Buy', category: 'Action' },
+      { pattern: /\b(objedn[aá]|order|bestell|commander|ordenar|ordinare|zamów|rendel)\b/gi, cta: 'Order', category: 'Action' },
+      { pattern: /\b(st[aá]hn|download|télécharger|herunterladen|descargar|scaricare|pobierz|letölt)\b/gi, cta: 'Download', category: 'Action' },
+      { pattern: /\b(zavolej|call|appel|anruf|llamar|chiama|zadzwoń|hívás)\b/gi, cta: 'Call', category: 'Action' },
+      { pattern: /\b(registr|register|enregistr|registrier|registrar|registra|zarejestruj|regisztrál)\b/gi, cta: 'Register', category: 'Action' },
+      
+      // Discovery CTAs
+      { pattern: /\b(zjisti|learn|discover|découvr|entdeck|descubr|scopr|dowiedz|tudj meg)\b/gi, cta: 'Learn', category: 'Discovery' },
+      { pattern: /\b(najd|find|trouv|find|encuentra|trova|znajdź|találd)\b/gi, cta: 'Find', category: 'Discovery' },
+      { pattern: /\b(podívej|view|voir|anseh|ver|guarda|zobacz|nézd)\b/gi, cta: 'View', category: 'Discovery' },
+      { pattern: /\b(zkus|try|essai|versuch|prueba|prova|spróbuj|próbáld)\b/gi, cta: 'Try', category: 'Discovery' },
+      
+      // Engagement CTAs
+      { pattern: /\b(začni|start|commence|beginn|empez|inizia|zacznij|kezdd)\b/gi, cta: 'Start', category: 'Engagement' },
+      { pattern: /\b(vytvoř|create|cré|erstell|crear|crea|utwórz|hozz létre)\b/gi, cta: 'Create', category: 'Engagement' },
+      { pattern: /\b(získej|get|obtenir|erhalten|obtener|ottieni|zdobądź|szerezz)\b/gi, cta: 'Get', category: 'Engagement' }
+    ];
+
+    for (const { pattern, cta, category } of ctaPatterns) {
+      if (pattern.test(text)) {
+        return { found: true, cta, category };
+      }
+    }
+    
+    return { found: false, cta: 'None', category: 'None' };
+  }
+
+  // Numbers Detection
+  const hasNumbers = (text: string): boolean => {
+    return /\d+/.test(text) || /%|€|$|£|Kč|zł|Ft|lei|kr/.test(text);
+  }
+
+  // Question Detection
+  const isQuestion = (text: string): boolean => {
+    return /\?/.test(text) || /^(hled[aá]|need|want|cherch|such|busca|cerc|szuka|keres|jak|how|co|what|kdy|when|pro[cč]|why)/i.test(text);
+  }
+
+  // USP Detection
+  const detectUSP = (text: string): { found: boolean; usp: string; category: string } => {
+    const uspPatterns = [
+      // Shipping & Delivery
+      { pattern: /\b(zdarma.*doprav|free.*ship|free.*deliver|livraison.*gratuit|kostenlos.*versand|envío.*gratis|spedizione.*gratuita|darmowa.*dostawa|ingyenes.*szállítás)\b/gi, usp: 'Free Shipping', category: 'Delivery' },
+      { pattern: /\b(expresn|express|rapide|schnell|rápido|veloce|szybk|gyors)\b/gi, usp: 'Fast Delivery', category: 'Delivery' },
+      { pattern: /\b(doručen|deliver|livraison|lieferung|entrega|consegna|dostawa|szállítás)\b/gi, usp: 'Delivery', category: 'Delivery' },
+      
+      // Quality & Guarantee
+      { pattern: /\b(garanc|guarantee|garantie|garantía|garanzia|gwarancja)\b/gi, usp: 'Guarantee', category: 'Quality' },
+      { pattern: /\b(kvalit|quality|qualité|qualität|calidad|qualità|jakość|minőség)\b/gi, usp: 'Quality', category: 'Quality' },
+      { pattern: /\b(100%|prémio|premium|prémi|hochwerti)\b/gi, usp: 'Premium', category: 'Quality' },
+      
+      // Price & Value
+      { pattern: /\b(slev|discount|rabat|descuento|sconto|zniżka|kedvezmény)\b/gi, usp: 'Discount', category: 'Price' },
+      { pattern: /\b(levn|cheap|bon marché|günstig|barato|economico|tani|olcsó)\b/gi, usp: 'Low Price', category: 'Price' },
+      { pattern: /\b(cena|price|prix|preis|precio|prezzo|ár)\b/gi, usp: 'Price', category: 'Price' }
+    ];
+
+    for (const { pattern, usp, category } of uspPatterns) {
+      if (pattern.test(text)) {
+        return { found: true, usp, category };
+      }
+    }
+    
+    return { found: false, usp: 'None', category: 'None' };
+  }
+
   // === CSV PARSER ===
   const parseCSVLine = (text: string) => {
     let ret = [];
@@ -291,7 +452,8 @@ export default function AdsAnalyzerPage() {
           ctr: headers.indexOf('ctr'),
           convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate'),
           cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc'),
-          currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency')
+          currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency'),
+          adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength'))
         }
 
         // Detect currency from currency code column if available
@@ -323,10 +485,31 @@ export default function AdsAnalyzerPage() {
           return acc;
         }, [] as number[]);
 
-        const headlinePositionCols = headers.reduce((acc, h, idx) => {
-          if (h.includes('headline') && h.includes('position')) acc.push(idx);
-          return acc;
-        }, [] as number[]);
+        // Build map of headline columns to their position columns
+        const headlinePositionMap = new Map<number, number>();
+        headers.forEach((h, idx) => {
+          if (h.includes('headline') && h.includes('position')) {
+            // Extract number from "Headline 1 position" -> 1
+            const match = h.match(/headline\s+(\d+)\s+position/i);
+            if (match) {
+              const num = parseInt(match[1]);
+              // Find corresponding headline column
+              const headlineCol = headers.findIndex((hh, hhIdx) => {
+                const hMatch = hh.match(/^headline\s+(\d+)$/i);
+                return hMatch && parseInt(hMatch[1]) === num;
+              });
+              if (headlineCol !== -1) {
+                headlinePositionMap.set(headlineCol, idx);
+              }
+            }
+          }
+        });
+        
+        console.log('Position map size:', headlinePositionMap.size, 'headline cols:', headlineCols.length);
+        
+        // Track ROAS format for first few rows (debugging)
+        let roasFormatDetected = '';
+        let roasSampleChecked = false;
 
         const descriptionCols = headers.reduce((acc, h, idx) => {
           if (h.includes('description') && !h.includes('position')) acc.push(idx);
@@ -402,6 +585,28 @@ export default function AdsAnalyzerPage() {
         
         // Length tracking
         const lengthMap = new Map<string, { clicks: number, impr: number, conv: number, adCount: number }>();
+        
+        // CTA tracking
+        const ctaMap = new Map<string, { clicks: number, impr: number, conv: number, category: string, adCount: number }>();
+        
+        // Numbers tracking
+        const numbersMap = new Map<boolean, { clicks: number, impr: number, conv: number, adCount: number }>();
+        numbersMap.set(true, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+        numbersMap.set(false, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+        
+        // Question tracking
+        const questionMap = new Map<boolean, { clicks: number, impr: number, conv: number, adCount: number }>();
+        questionMap.set(true, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+        questionMap.set(false, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+        
+        // USP tracking
+        const uspMap = new Map<string, { clicks: number, impr: number, conv: number, category: string, adCount: number }>();
+        
+        // Ad Strength tracking
+        const adStrengthMap = new Map<string, { clicks: number, impr: number, conv: number, cost: number, adCount: number }>();
+        
+        // Asset Combinations tracking (headline+description pairs)
+        const combinationsMap = new Map<string, { headline: string, description: string, clicks: number, impr: number, conv: number, cost: number }>();
 
         let processedRows = 0;
 
@@ -420,9 +625,34 @@ export default function AdsAnalyzerPage() {
           // Calculate revenue from either ROAS column or Conv. value
           let rev = 0;
           if (colMap.roas !== -1) {
-            // ROAS column exists (format: "3.66x" or just number)
-            let roasMultiplier = parseNum(cols[colMap.roas]);
-            rev = cost * roasMultiplier;
+            // ROAS column exists - need to detect format
+            const roasRaw = cols[colMap.roas];
+            if (roasRaw && roasRaw !== '--') {
+              let roasValue = parseNum(roasRaw);
+              
+              // Detect format:
+              // 1. If contains '%' symbol → definitely percentage
+              // 2. If value > 50, likely percentage (normal ROAS rarely exceeds 50x)
+              // 3. Otherwise, treat as multiplier
+              const hasPercent = roasRaw.includes('%');
+              const likelyPercent = roasValue > 50;
+              
+              if (hasPercent || likelyPercent) {
+                roasValue = roasValue / 100; // Convert 366% to 3.66
+              }
+              
+              // Log format detection (first occurrence only)
+              if (!roasSampleChecked && roasValue > 0) {
+                roasFormatDetected = hasPercent 
+                  ? `Percentage format (${roasRaw} → ${roasValue.toFixed(2)}x)` 
+                  : likelyPercent 
+                  ? `Assumed percentage (${roasRaw} → ${roasValue.toFixed(2)}x)`
+                  : `Multiplier format (${roasRaw})`;
+                roasSampleChecked = true;
+              }
+              
+              rev = cost * roasValue;
+            }
           } else if (colMap.convValue !== -1) {
             // Use Conv. value directly as revenue
             rev = parseNum(cols[colMap.convValue]);
@@ -458,13 +688,38 @@ export default function AdsAnalyzerPage() {
             d.conv += conv;
           });
 
-          // Track headline positions
-          for (let i = 0; i < headlineCols.length; i++) {
-            const headline = cols[headlineCols[i]];
-            const positionCol = headlinePositionCols[i];
+          // Track headline+description combinations
+          // Only track if both exist and have reasonable data
+          if (headlines.length > 0 && descriptions.length > 0 && clicks >= 10) {
+            // Track top headline with top description
+            const topHeadline = headlines[0];
+            const topDescription = descriptions[0];
+            const comboKey = `${topHeadline}|||${topDescription}`;
             
-            if (headline && headline !== '--' && headline.trim() !== '' && positionCol !== undefined) {
-              const positionValue = cols[positionCol];
+            if (!combinationsMap.has(comboKey)) {
+              combinationsMap.set(comboKey, {
+                headline: topHeadline,
+                description: topDescription,
+                clicks: 0,
+                impr: 0,
+                conv: 0,
+                cost: 0
+              });
+            }
+            const combo = combinationsMap.get(comboKey)!;
+            combo.clicks += clicks;
+            combo.impr += impr;
+            combo.conv += conv;
+            combo.cost += cost;
+          }
+
+          // Track headline positions
+          headlineCols.forEach((headlineColIdx) => {
+            const headline = cols[headlineColIdx];
+            const positionColIdx = headlinePositionMap.get(headlineColIdx);
+            
+            if (headline && headline !== '--' && headline.trim() !== '' && positionColIdx !== undefined) {
+              const positionValue = cols[positionColIdx];
               const position = parseNum(positionValue);
               
               if (position > 0 && position <= 15) {
@@ -478,7 +733,7 @@ export default function AdsAnalyzerPage() {
                 p.adCount += 1;
               }
             }
-          }
+          });
 
           // Track headline lengths
           headlines.forEach(headline => {
@@ -500,6 +755,50 @@ export default function AdsAnalyzerPage() {
             l.impr += impr;
             l.conv += conv;
             l.adCount += 1;
+            
+            // Track CTA
+            const ctaDetection = detectCTA(headline);
+            if (ctaDetection.found) {
+              const key = ctaDetection.cta;
+              if (!ctaMap.has(key)) {
+                ctaMap.set(key, { clicks: 0, impr: 0, conv: 0, category: ctaDetection.category, adCount: 0 });
+              }
+              const c = ctaMap.get(key)!;
+              c.clicks += clicks;
+              c.impr += impr;
+              c.conv += conv;
+              c.adCount += 1;
+            }
+            
+            // Track Numbers
+            const hasNum = hasNumbers(headline);
+            const n = numbersMap.get(hasNum)!;
+            n.clicks += clicks;
+            n.impr += impr;
+            n.conv += conv;
+            n.adCount += 1;
+            
+            // Track Questions
+            const isQ = isQuestion(headline);
+            const q = questionMap.get(isQ)!;
+            q.clicks += clicks;
+            q.impr += impr;
+            q.conv += conv;
+            q.adCount += 1;
+            
+            // Track USP
+            const uspDetection = detectUSP(headline);
+            if (uspDetection.found) {
+              const key = uspDetection.usp;
+              if (!uspMap.has(key)) {
+                uspMap.set(key, { clicks: 0, impr: 0, conv: 0, category: uspDetection.category, adCount: 0 });
+              }
+              const u = uspMap.get(key)!;
+              u.clicks += clicks;
+              u.impr += impr;
+              u.conv += conv;
+              u.adCount += 1;
+            }
           });
 
           // Analyze tone
@@ -532,6 +831,23 @@ export default function AdsAnalyzerPage() {
           }
           const c = campMap.get(campName)!;
           c.impr += impr; c.clicks += clicks; c.cost += cost; c.conv += conv; c.rev += rev; c.adCount += 1;
+          
+          // Track Ad Strength (if column exists)
+          if (colMap.adStrength !== -1) {
+            const strengthValue = cols[colMap.adStrength];
+            if (strengthValue && strengthValue.trim() !== '' && strengthValue !== '--') {
+              const strength = strengthValue.trim();
+              if (!adStrengthMap.has(strength)) {
+                adStrengthMap.set(strength, { clicks: 0, impr: 0, conv: 0, cost: 0, adCount: 0 });
+              }
+              const s = adStrengthMap.get(strength)!;
+              s.clicks += clicks;
+              s.impr += impr;
+              s.conv += conv;
+              s.cost += cost;
+              s.adCount += 1;
+            }
+          }
           
           processedRows++;
         }
@@ -601,6 +917,163 @@ export default function AdsAnalyzerPage() {
           };
         }).filter(b => b.adCount > 0);
 
+        // Process CTA performance
+        const ctaPerf: CTAPerformance[] = Array.from(ctaMap.entries())
+          .map(([cta, data]) => ({
+            cta,
+            category: data.category,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          }))
+          .sort((a, b) => b.convRate - a.convRate);
+
+        // Process Numbers analysis
+        const numbersPerf: NumbersAnalysis[] = Array.from(numbersMap.entries())
+          .map(([hasNums, data]) => ({
+            hasNumbers: hasNums,
+            label: hasNums ? 'With Numbers' : 'Without Numbers',
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          }))
+          .filter(n => n.adCount > 0);
+
+        // Process Questions analysis
+        const questionsPerf: QuestionAnalysis[] = Array.from(questionMap.entries())
+          .map(([isQ, data]) => ({
+            isQuestion: isQ,
+            label: isQ ? 'Questions' : 'Statements',
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          }))
+          .filter(q => q.adCount > 0);
+
+        // Process USP performance
+        const uspPerf: USPAnalysis[] = Array.from(uspMap.entries())
+          .map(([usp, data]) => ({
+            usp,
+            category: data.category,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          }))
+          .sort((a, b) => b.convRate - a.convRate);
+
+        // Process Ad Strength performance
+        const adStrengthPerf: AdStrengthAnalysis[] = Array.from(adStrengthMap.entries())
+          .map(([strength, data]) => ({
+            strength,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            cost: data.cost,
+            cpa: data.conv > 0 ? data.cost / data.conv : 0,
+            adCount: data.adCount
+          }))
+          .sort((a, b) => {
+            // Sort by strength order: Excellent > Good > Average > Poor
+            const order: Record<string, number> = { 'Excellent': 4, 'Good': 3, 'Average': 2, 'Poor': 1 };
+            return (order[b.strength] || 0) - (order[a.strength] || 0);
+          });
+
+        // Process Asset Combinations
+        const combinationsPerf: AssetCombination[] = Array.from(combinationsMap.values())
+          .filter(c => c.clicks >= 50) // Min threshold for statistical significance
+          .map(c => ({
+            headline: c.headline,
+            description: c.description,
+            clicks: c.clicks,
+            impr: c.impr,
+            ctr: c.impr > 0 ? (c.clicks / c.impr) * 100 : 0,
+            convRate: c.clicks > 0 ? (c.conv / c.clicks) * 100 : 0,
+            conversions: c.conv,
+            cost: c.cost,
+            cpa: c.conv > 0 ? c.cost / c.conv : 0
+          }))
+          .sort((a, b) => b.convRate - a.convRate)
+          .slice(0, 10); // Top 10
+
+        // Process Budget Efficiency Insights
+        const budgetInsightsData: BudgetInsight[] = [];
+        
+        // Calculate median conv rate and CPA for context
+        const allAssets = [
+          ...Array.from(headlineMap.entries()).map(([text, data]) => ({ 
+            text, 
+            type: 'headline' as const, 
+            ...data,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            cpa: data.conv > 0 ? data.cost / data.conv : 0
+          })),
+          ...Array.from(descriptionMap.entries()).map(([text, data]) => ({ 
+            text, 
+            type: 'description' as const, 
+            ...data,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            cpa: data.conv > 0 ? data.cost / data.conv : 0
+          }))
+        ].filter(a => a.clicks >= 50); // Min threshold
+        
+        if (allAssets.length > 0) {
+          const sortedByConvRate = [...allAssets].sort((a, b) => a.convRate - b.convRate);
+          const medianConvRate = sortedByConvRate[Math.floor(sortedByConvRate.length / 2)]?.convRate || 0;
+          
+          const sortedByCPA = [...allAssets].filter(a => a.cpa > 0).sort((a, b) => a.cpa - b.cpa);
+          const medianCPA = sortedByCPA[Math.floor(sortedByCPA.length / 2)]?.cpa || 0;
+          
+          // Find wasted spend: high cost, low conv rate
+          const wastedSpend = allAssets
+            .filter(a => a.cost > 1000 && a.convRate < medianConvRate * 0.5 && a.cpa > medianCPA * 1.5)
+            .sort((a, b) => b.cost - a.cost)
+            .slice(0, 5)
+            .map(a => ({
+              type: 'wasted' as const,
+              assetText: a.text,
+              assetType: a.type,
+              clicks: a.clicks,
+              cost: a.cost,
+              conversions: a.conv,
+              convRate: a.convRate,
+              cpa: a.cpa,
+              recommendation: `Pause or replace - ${currency} ${a.cost.toFixed(0)} spent with ${a.convRate.toFixed(1)}% conv rate`
+            }));
+          
+          // Find scaling opportunities: low cost, high conv rate, low impressions
+          const scalingOps = allAssets
+            .filter(a => a.convRate > medianConvRate * 1.5 && a.cpa < medianCPA * 0.8 && a.impr < 10000)
+            .sort((a, b) => b.convRate - a.convRate)
+            .slice(0, 5)
+            .map(a => ({
+              type: 'scaling' as const,
+              assetText: a.text,
+              assetType: a.type,
+              clicks: a.clicks,
+              cost: a.cost,
+              conversions: a.conv,
+              convRate: a.convRate,
+              cpa: a.cpa,
+              recommendation: `Scale up - ${a.convRate.toFixed(1)}% conv rate with only ${a.impr.toFixed(0)} impressions`
+            }));
+          
+          budgetInsightsData.push(...wastedSpend, ...scalingOps);
+        }
+
         setCampaigns(Array.from(campMap.values()));
         setToneByType(toneByType);
         setBrandByType(brandByType);
@@ -608,10 +1081,32 @@ export default function AdsAnalyzerPage() {
         setTopDescriptions(descriptionPerf);
         setHeadlinePositions(positionPerf);
         setHeadlineLengths(lengthBuckets);
+        setCtaPerformance(ctaPerf);
+        setNumbersAnalysis(numbersPerf);
+        setQuestionAnalysis(questionsPerf);
+        setUspAnalysis(uspPerf);
+        setAdStrengthData(adStrengthPerf);
+        setTopCombinations(combinationsPerf);
+        setBudgetInsights(budgetInsightsData);
+        
+        console.log('Analysis complete:', {
+          positions: positionPerf.length,
+          lengthBuckets: lengthBuckets.length,
+          topHeadlines: headlinePerf.length,
+          topDescriptions: descriptionPerf.length,
+          ctas: ctaPerf.length,
+          usps: uspPerf.length,
+          roasFormat: roasFormatDetected || 'No ROAS data'
+        });
         setMetadata({
           dateRange: dateRange || 'Date range not detected',
           currency: currency,
-          totalRows: processedRows
+          totalRows: processedRows,
+          hasConversions: colMap.conv !== -1,
+          hasRevenue: colMap.roas !== -1 || colMap.convValue !== -1,
+          revenueSource: colMap.roas !== -1 ? 'roas' : colMap.convValue !== -1 ? 'conv_value' : 'none',
+          hasPositions: headlinePositionMap.size > 0,
+          hasAdStrength: colMap.adStrength !== -1
         });
         setStatus(`Successfully analyzed ${processedRows} ads.`);
       } catch (err: any) {
@@ -717,6 +1212,66 @@ export default function AdsAnalyzerPage() {
               </div>
             </div>
 
+            {/* DATA AVAILABILITY INFO */}
+            <div className="bg-slate-800/30 border border-slate-700/50 rounded-xl p-4">
+              <div className="flex items-start gap-3">
+                <div className="text-2xl">ℹ️</div>
+                <div className="flex-1">
+                  <h3 className="text-sm font-bold text-white mb-2">Data Availability</h3>
+                  <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-3 text-xs">
+                    <div className="flex items-center gap-2">
+                      <span className={metadata.hasConversions ? 'text-green-400' : 'text-red-400'}>
+                        {metadata.hasConversions ? '✓' : '✗'}
+                      </span>
+                      <span className="text-slate-300">Conversions</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={metadata.hasRevenue ? 'text-green-400' : 'text-red-400'}>
+                        {metadata.hasRevenue ? '✓' : '✗'}
+                      </span>
+                      <span className="text-slate-300">
+                        Revenue {metadata.hasRevenue && (
+                          <span className="text-slate-500">
+                            ({metadata.revenueSource === 'roas' ? 'ROAS' : 'Conv. Value'})
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={metadata.hasPositions ? 'text-green-400' : 'text-orange-400'}>
+                        {metadata.hasPositions ? '✓' : '○'}
+                      </span>
+                      <span className="text-slate-300">Position Data</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className={metadata.hasAdStrength ? 'text-green-400' : 'text-orange-400'}>
+                        {metadata.hasAdStrength ? '✓' : '○'}
+                      </span>
+                      <span className="text-slate-300">Ad Strength</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <span className="text-blue-400">ℹ️</span>
+                      <span className="text-slate-300">
+                        {metadata.hasRevenue 
+                          ? 'ROAS calculated' 
+                          : 'ROAS unavailable'}
+                      </span>
+                    </div>
+                  </div>
+                  {!metadata.hasRevenue && (
+                    <div className="mt-3 p-2 bg-yellow-900/20 border border-yellow-800/30 rounded text-xs text-yellow-300">
+                      <strong>⚠️ Missing Revenue Data:</strong> Add "Conv. value" or "ROAS" column to your export for complete analysis.
+                    </div>
+                  )}
+                  {!metadata.hasPositions && (
+                    <div className="mt-2 p-2 bg-orange-900/20 border border-orange-800/30 rounded text-xs text-orange-300">
+                      <strong>○ Position Analysis Unavailable:</strong> Include headline position columns for position performance insights.
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+
             {/* TONE ANALYSIS BY CAMPAIGN TYPE */}
             {['CW', 'ST', 'GN'].map(campaignType => {
               const toneData = toneByType[campaignType];
@@ -727,9 +1282,9 @@ export default function AdsAnalyzerPage() {
               if (totalAds === 0) return null;
 
               const typeLabels: Record<string, string> = {
-                CW: 'CW - Brandové kampaně',
-                ST: 'ST - Strategické kampaně',
-                GN: 'GN - Generické kampaně'
+                CW: 'Brand campaigns',
+                ST: 'Strategic campaigns',
+                GN: 'Generic campaigns'
               };
 
               const typeColors: Record<string, string> = {
@@ -817,9 +1372,9 @@ export default function AdsAnalyzerPage() {
               if (totalAds === 0) return null;
 
               const typeLabels: Record<string, string> = {
-                CW: 'CW - Brandové kampaně',
-                ST: 'ST - Strategické kampaně',
-                GN: 'GN - Generické kampaně'
+                CW: 'Brand campaigns',
+                ST: 'Strategic campaigns',
+                GN: 'Generic campaigns'
               };
 
               const typeColors: Record<string, string> = {
@@ -988,23 +1543,55 @@ export default function AdsAnalyzerPage() {
                 <div className="p-6">
                   <div className="grid grid-cols-5 gap-3">
                     {headlinePositions.slice(0, 15).map((pos) => {
-                      const maxCTR = Math.max(...headlinePositions.map(p => p.ctr));
-                      const maxConvRate = Math.max(...headlinePositions.map(p => p.convRate));
-                      const ctrIntensity = pos.ctr / maxCTR;
-                      const convIntensity = pos.convRate / maxConvRate;
+                      const maxConvRate = Math.max(...headlinePositions.map(p => p.convRate), 0.01);
+                      const convIntensity = maxConvRate > 0 ? pos.convRate / maxConvRate : 0;
+                      
+                      // Use distinct colors for each tier - much more visible
+                      let cardClass = '';
+                      let badgeLabel = '';
+                      let badgeColor = '';
+                      
+                      if (convIntensity >= 0.95) {
+                        cardClass = 'bg-green-900/40 border-green-500 border-4';
+                        badgeLabel = '🔥 Best';
+                        badgeColor = 'bg-green-500/30 text-green-200';
+                      } else if (convIntensity >= 0.85) {
+                        cardClass = 'bg-emerald-900/30 border-emerald-500 border-3';
+                        badgeLabel = '⭐ Great';
+                        badgeColor = 'bg-emerald-500/30 text-emerald-200';
+                      } else if (convIntensity >= 0.70) {
+                        cardClass = 'bg-teal-900/25 border-teal-600 border-2';
+                        badgeLabel = '👍 Good';
+                        badgeColor = 'bg-teal-500/30 text-teal-200';
+                      } else if (convIntensity >= 0.50) {
+                        cardClass = 'bg-cyan-900/20 border-cyan-700/60 border-2';
+                        badgeLabel = '';
+                        badgeColor = '';
+                      } else if (convIntensity >= 0.30) {
+                        cardClass = 'bg-slate-800/40 border-slate-600/60 border-2';
+                        badgeLabel = '';
+                        badgeColor = '';
+                      } else {
+                        cardClass = 'bg-slate-900/60 border-slate-700/40 border-2';
+                        badgeLabel = '⚠️ Low';
+                        badgeColor = 'bg-slate-600/30 text-slate-300';
+                      }
                       
                       return (
                         <div 
                           key={pos.position} 
-                          className="relative p-4 rounded-xl border-2 transition-all hover:scale-105 cursor-pointer"
-                          style={{
-                            backgroundColor: `rgba(16, 185, 129, ${convIntensity * 0.2})`,
-                            borderColor: `rgba(16, 185, 129, ${convIntensity * 0.6})`
-                          }}
+                          className={`relative p-4 rounded-xl transition-all hover:scale-105 cursor-pointer ${cardClass}`}
                         >
                           <div className="text-center">
                             <div className="text-xs text-slate-500 font-bold mb-1">Position</div>
                             <div className="text-3xl font-black text-white mb-3">{pos.position}</div>
+                            {badgeLabel && (
+                              <div className="mb-2">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${badgeColor}`}>
+                                  {badgeLabel}
+                                </span>
+                              </div>
+                            )}
                             <div className="space-y-2 text-xs">
                               <div>
                                 <div className="text-slate-400">CTR</div>
@@ -1023,6 +1610,31 @@ export default function AdsAnalyzerPage() {
                       );
                     })}
                   </div>
+                  
+                  {/* Color Legend */}
+                  <div className="mt-4 flex items-center justify-center gap-4 text-xs flex-wrap">
+                    <div className="flex items-center gap-2">
+                      <div className="w-5 h-5 rounded bg-green-900/40 border-4 border-green-500"></div>
+                      <span className="text-slate-300 font-medium">🔥 Best (95%+)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="w-5 h-5 rounded bg-emerald-900/30 border-3 border-emerald-500"></div>
+                      <span className="text-slate-300 font-medium">⭐ Great (85-94%)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="w-5 h-5 rounded bg-teal-900/25 border-2 border-teal-600"></div>
+                      <span className="text-slate-300 font-medium">👍 Good (70-84%)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="w-5 h-5 rounded bg-cyan-900/20 border-2 border-cyan-700/60"></div>
+                      <span className="text-slate-400">Average (50-69%)</span>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <div className="w-5 h-5 rounded bg-slate-900/60 border-2 border-slate-700/40"></div>
+                      <span className="text-slate-400">⚠️ Low (&lt;30%)</span>
+                    </div>
+                  </div>
+                  
                   <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
                     <p className="text-sm text-slate-400">
                       💡 <strong className="text-white">Tip:</strong> Pin your best-performing headlines to positions with highest conversion rates. 
@@ -1045,9 +1657,9 @@ export default function AdsAnalyzerPage() {
                 <div className="p-6">
                   <div className="space-y-4">
                     {headlineLengths.map((bucket, idx) => {
-                      const maxCTR = Math.max(...headlineLengths.map(b => b.ctr));
-                      const maxConvRate = Math.max(...headlineLengths.map(b => b.convRate));
-                      const isBest = bucket.convRate === maxConvRate;
+                      const maxCTR = Math.max(...headlineLengths.map(b => b.ctr), 0.01);
+                      const maxConvRate = Math.max(...headlineLengths.map(b => b.convRate), 0.01);
+                      const isBest = maxConvRate > 0 && bucket.convRate === maxConvRate;
                       
                       return (
                         <div 
@@ -1074,7 +1686,7 @@ export default function AdsAnalyzerPage() {
                                   <div className="text-lg font-bold text-white">{bucket.ctr.toFixed(2)}%</div>
                                   <div 
                                     className="mt-1 h-1 rounded-full bg-blue-500/30"
-                                    style={{ width: `${(bucket.ctr / maxCTR) * 100}%` }}
+                                    style={{ width: `${maxCTR > 0 ? Math.min((bucket.ctr / maxCTR) * 100, 100) : 0}%` }}
                                   ></div>
                                 </div>
                                 <div>
@@ -1082,7 +1694,7 @@ export default function AdsAnalyzerPage() {
                                   <div className="text-lg font-bold text-emerald-400">{bucket.convRate.toFixed(2)}%</div>
                                   <div 
                                     className="mt-1 h-1 rounded-full bg-emerald-500/30"
-                                    style={{ width: `${(bucket.convRate / maxConvRate) * 100}%` }}
+                                    style={{ width: `${maxConvRate > 0 ? Math.min((bucket.convRate / maxConvRate) * 100, 100) : 0}%` }}
                                   ></div>
                                 </div>
                                 <div>
@@ -1109,6 +1721,738 @@ export default function AdsAnalyzerPage() {
                     <p className="text-sm text-slate-400">
                       💡 <strong className="text-white">Tip:</strong> Google allows up to 30 characters per headline. 
                       Find your sweet spot - too short may lack detail, too long may get truncated.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* CTA ANALYSIS */}
+            {ctaPerformance.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🎯</span> Call-to-Action Performance
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which CTAs drive the best results</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    {['Action', 'Discovery', 'Engagement'].map(category => {
+                      const categoryCTAs = ctaPerformance.filter(c => c.category === category);
+                      if (categoryCTAs.length === 0) return null;
+                      
+                      return (
+                        <div key={category} className="space-y-3">
+                          <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wide">{category} CTAs</h3>
+                          {categoryCTAs.map(cta => (
+                            <div key={cta.cta} className="p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-blue-900/50 transition-colors">
+                              <div className="flex items-center justify-between mb-2">
+                                <span className="font-semibold text-white">{cta.cta}</span>
+                                <span className="text-xs text-slate-500">{cta.adCount} ads</span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-3 text-xs">
+                                <div>
+                                  <div className="text-slate-400">Conv Rate</div>
+                                  <div className="font-bold text-emerald-400">{cta.convRate.toFixed(2)}%</div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400">CTR</div>
+                                  <div className="font-bold text-blue-400">{cta.ctr.toFixed(2)}%</div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Action CTAs (Buy, Order) typically convert better for bottom-funnel, while Discovery CTAs (Learn, Try) work for top-funnel awareness.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* NUMBERS ANALYSIS */}
+            {numbersAnalysis.length === 2 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🔢</span> Numbers in Headlines
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Performance comparison: headlines with vs without numbers</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-2 gap-6">
+                    {numbersAnalysis.map(item => {
+                      const maxConvRate = Math.max(...numbersAnalysis.map(n => n.convRate));
+                      const isWinner = item.convRate === maxConvRate && item.adCount > 0;
+                      
+                      return (
+                        <div 
+                          key={item.label} 
+                          className={`p-6 rounded-xl border-2 ${
+                            isWinner 
+                              ? 'bg-emerald-950/30 border-emerald-900/50' 
+                              : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-bold text-white">{item.label}</h3>
+                            {isWinner && (
+                              <span className="px-3 py-1 bg-emerald-900/50 text-emerald-400 rounded-full text-xs font-bold">
+                                🏆 Winner
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm text-slate-400 mb-4">{item.adCount} headlines</div>
+                          <div className="space-y-3">
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
+                              <div className="text-2xl font-bold text-emerald-400">{item.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-4 text-xs">
+                              <div>
+                                <div className="text-slate-400">CTR</div>
+                                <div className="font-bold text-white">{item.ctr.toFixed(2)}%</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-400">Conversions</div>
+                                <div className="font-bold text-white">{item.conversions.toFixed(0)}</div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Numbers can add specificity (discounts, quantities, timelines) but may clutter short headlines. Test what works for your audience.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* QUESTIONS vs STATEMENTS */}
+            {questionAnalysis.length === 2 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">❓</span> Questions vs Statements
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which messaging style performs better</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-2 gap-6">
+                    {questionAnalysis.map(item => {
+                      const maxConvRate = Math.max(...questionAnalysis.map(q => q.convRate));
+                      const isWinner = item.convRate === maxConvRate && item.adCount > 0;
+                      
+                      return (
+                        <div 
+                          key={item.label} 
+                          className={`p-6 rounded-xl border-2 ${
+                            isWinner 
+                              ? 'bg-purple-950/30 border-purple-900/50' 
+                              : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-bold text-white">{item.label}</h3>
+                            {isWinner && (
+                              <span className="px-3 py-1 bg-purple-900/50 text-purple-400 rounded-full text-xs font-bold">
+                                🏆 Winner
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-sm text-slate-400 mb-4">{item.adCount} headlines</div>
+                          <div className="space-y-3">
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
+                              <div className="text-2xl font-bold text-purple-400">{item.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div className="grid grid-cols-2 gap-4 text-xs">
+                              <div>
+                                <div className="text-slate-400">CTR</div>
+                                <div className="font-bold text-white">{item.ctr.toFixed(2)}%</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-400">Conversions</div>
+                                <div className="font-bold text-white">{item.conversions.toFixed(0)}</div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Questions engage curiosity ("Looking for...?") while statements assert value ("Get..."). Test both to find your audience's preference.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* USP ANALYSIS */}
+            {uspAnalysis.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">⭐</span> Unique Selling Propositions
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which value propositions drive conversions</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-6">
+                    {['Delivery', 'Quality', 'Price'].map(category => {
+                      const categoryUSPs = uspAnalysis.filter(u => u.category === category);
+                      if (categoryUSPs.length === 0) return null;
+                      
+                      return (
+                        <div key={category} className="space-y-3">
+                          <h3 className="text-sm font-bold text-slate-300 uppercase tracking-wide">{category} USPs</h3>
+                          {categoryUSPs.map(usp => (
+                            <div key={usp.usp} className="p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-yellow-900/50 transition-colors">
+                              <div className="flex items-center justify-between mb-2">
+                                <span className="font-semibold text-white">{usp.usp}</span>
+                                <span className="text-xs text-slate-500">{usp.adCount} ads</span>
+                              </div>
+                              <div className="grid grid-cols-2 gap-3 text-xs">
+                                <div>
+                                  <div className="text-slate-400">Conv Rate</div>
+                                  <div className="font-bold text-yellow-400">{usp.convRate.toFixed(2)}%</div>
+                                </div>
+                                <div>
+                                  <div className="text-slate-400">CTR</div>
+                                  <div className="font-bold text-blue-400">{usp.ctr.toFixed(2)}%</div>
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Test different USP categories - delivery speed often wins for urgency, quality for premium products, and price for competitive markets.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* CTA ANALYSIS */}
+            {ctaPerformance.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🎯</span> Call-to-Action Performance
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which CTAs drive the best results</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {ctaPerformance.slice(0, 9).map((cta, idx) => {
+                      const maxConvRate = Math.max(...ctaPerformance.map(c => c.convRate), 0.01);
+                      const isBest = idx === 0;
+                      
+                      return (
+                        <div 
+                          key={cta.cta} 
+                          className={`p-4 rounded-xl border-2 ${
+                            isBest ? 'bg-blue-950/30 border-blue-500/60' : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-3">
+                            <div>
+                              <div className="text-sm font-bold text-blue-400">{cta.cta}</div>
+                              <div className="text-xs text-slate-500">{cta.category}</div>
+                            </div>
+                            {isBest && (
+                              <span className="px-2 py-0.5 bg-blue-500/20 text-blue-300 rounded text-[10px] font-bold">
+                                🏆 Best
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-xs">
+                            <div>
+                              <div className="text-slate-400">CTR</div>
+                              <div className="font-bold text-white">{cta.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Conv Rate</div>
+                              <div className="font-bold text-blue-400">{cta.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Ads</div>
+                              <div className="font-bold text-white">{cta.adCount}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Action CTAs (Buy, Order) typically convert better than discovery CTAs (Learn, View) for bottom-funnel campaigns.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* NUMBERS ANALYSIS */}
+            {numbersAnalysis.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🔢</span> Numbers in Headlines
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Impact of using numbers, prices, or percentages</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-2 gap-6">
+                    {numbersAnalysis.map((item) => {
+                      const maxConvRate = Math.max(...numbersAnalysis.map(n => n.convRate));
+                      const isBest = item.convRate === maxConvRate;
+                      
+                      return (
+                        <div 
+                          key={item.label} 
+                          className={`p-6 rounded-xl border-2 ${
+                            isBest ? 'bg-purple-950/30 border-purple-500/60' : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-bold text-white">{item.label}</h3>
+                            {isBest && (
+                              <span className="px-2 py-1 bg-purple-500/20 text-purple-300 rounded text-xs font-bold">
+                                👑 Winner
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">CTR</div>
+                              <div className="text-2xl font-bold text-white">{item.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
+                              <div className="text-2xl font-bold text-purple-400">{item.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conversions</div>
+                              <div className="text-lg font-bold text-white">{item.conversions.toFixed(0)}</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Headlines</div>
+                              <div className="text-lg font-bold text-white">{item.adCount}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Numbers add specificity and credibility. Use them for offers (20% off), social proof (10,000+ customers), or deadlines (48 hours).
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* QUESTIONS VS STATEMENTS */}
+            {questionAnalysis.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">❓</span> Questions vs Statements
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which messaging style performs better</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-2 gap-6">
+                    {questionAnalysis.map((item) => {
+                      const maxConvRate = Math.max(...questionAnalysis.map(q => q.convRate));
+                      const isBest = item.convRate === maxConvRate;
+                      
+                      return (
+                        <div 
+                          key={item.label} 
+                          className={`p-6 rounded-xl border-2 ${
+                            isBest ? 'bg-orange-950/30 border-orange-500/60' : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-bold text-white">{item.label}</h3>
+                            {isBest && (
+                              <span className="px-2 py-1 bg-orange-500/20 text-orange-300 rounded text-xs font-bold">
+                                ⭐ Better
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-2 gap-4">
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">CTR</div>
+                              <div className="text-2xl font-bold text-white">{item.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
+                              <div className="text-2xl font-bold text-orange-400">{item.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Conversions</div>
+                              <div className="text-lg font-bold text-white">{item.conversions.toFixed(0)}</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400 mb-1">Headlines</div>
+                              <div className="text-lg font-bold text-white">{item.adCount}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Questions engage curiosity ("Looking for...?"), statements assert benefits ("Get..."). Test both for your audience.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* USP ANALYSIS */}
+            {uspAnalysis.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">💎</span> Unique Selling Propositions
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which USPs resonate with your audience</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                    {uspAnalysis.slice(0, 9).map((usp, idx) => {
+                      const maxConvRate = Math.max(...uspAnalysis.map(u => u.convRate), 0.01);
+                      const isBest = idx === 0;
+                      
+                      return (
+                        <div 
+                          key={usp.usp} 
+                          className={`p-4 rounded-xl border-2 ${
+                            isBest ? 'bg-pink-950/30 border-pink-500/60' : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between mb-3">
+                            <div>
+                              <div className="text-sm font-bold text-pink-400">{usp.usp}</div>
+                              <div className="text-xs text-slate-500">{usp.category}</div>
+                            </div>
+                            {isBest && (
+                              <span className="px-2 py-0.5 bg-pink-500/20 text-pink-300 rounded text-[10px] font-bold">
+                                💎 Top
+                              </span>
+                            )}
+                          </div>
+                          <div className="grid grid-cols-3 gap-2 text-xs">
+                            <div>
+                              <div className="text-slate-400">CTR</div>
+                              <div className="font-bold text-white">{usp.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Conv Rate</div>
+                              <div className="font-bold text-pink-400">{usp.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400">Ads</div>
+                              <div className="font-bold text-white">{usp.adCount}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Delivery USPs (free shipping, fast delivery) often outperform generic quality claims. Test specific benefits.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* ASSET COMBINATIONS */}
+            {topCombinations.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🔗</span> Best Asset Combinations
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Top-performing headline + description pairs</p>
+                </div>
+                <div className="p-6">
+                  <div className="space-y-4">
+                    {topCombinations.map((combo, idx) => {
+                      const isBest = idx === 0;
+                      
+                      return (
+                        <div 
+                          key={idx} 
+                          className={`p-5 rounded-xl border-2 ${
+                            isBest ? 'bg-cyan-950/30 border-cyan-500/60' : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-start justify-between mb-4">
+                            <div className="flex-1">
+                              <div className="flex items-center gap-2 mb-2">
+                                <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
+                                  isBest ? 'bg-cyan-500/20 text-cyan-300' : 'bg-slate-700/50 text-slate-400'
+                                }`}>
+                                  {isBest ? '🏆 #1' : `#${idx + 1}`}
+                                </span>
+                              </div>
+                              <div className="space-y-2">
+                                <div>
+                                  <div className="text-xs text-slate-500 mb-1">Headline:</div>
+                                  <div className="text-sm font-medium text-white">{combo.headline}</div>
+                                </div>
+                                <div>
+                                  <div className="text-xs text-slate-500 mb-1">Description:</div>
+                                  <div className="text-sm text-slate-300">{combo.description}</div>
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-5 gap-3 mt-4 pt-4 border-t border-slate-700">
+                            <div>
+                              <div className="text-xs text-slate-400">Conv Rate</div>
+                              <div className="text-lg font-bold text-cyan-400">{combo.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400">CTR</div>
+                              <div className="text-lg font-bold text-white">{combo.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400">Conversions</div>
+                              <div className="text-lg font-bold text-white">{combo.conversions.toFixed(0)}</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400">CPA</div>
+                              <div className="text-lg font-bold text-white">{metadata?.currency || 'CZK'} {combo.cpa.toFixed(0)}</div>
+                            </div>
+                            <div>
+                              <div className="text-xs text-slate-400">Clicks</div>
+                              <div className="text-lg font-bold text-white">{combo.clicks.toFixed(0)}</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> These combinations work well together. Test them in new ad groups or use them as templates for variations.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* AD STRENGTH VALIDATION */}
+            {adStrengthData.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">⚡</span> Ad Strength Reality Check
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Google's Ad Strength vs actual performance</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+                    {adStrengthData.map((item) => {
+                      const colorMap: Record<string, { bg: string, border: string, text: string }> = {
+                        'Excellent': { bg: 'bg-green-950/30', border: 'border-green-500/60', text: 'text-green-400' },
+                        'Good': { bg: 'bg-blue-950/30', border: 'border-blue-500/60', text: 'text-blue-400' },
+                        'Average': { bg: 'bg-yellow-950/30', border: 'border-yellow-500/60', text: 'text-yellow-400' },
+                        'Poor': { bg: 'bg-red-950/30', border: 'border-red-500/60', text: 'text-red-400' }
+                      };
+                      const colors = colorMap[item.strength] || colorMap['Average'];
+                      
+                      return (
+                        <div 
+                          key={item.strength} 
+                          className={`p-5 rounded-xl border-2 ${colors.bg} ${colors.border}`}
+                        >
+                          <div className="mb-4">
+                            <h3 className={`text-lg font-bold ${colors.text}`}>{item.strength}</h3>
+                            <p className="text-xs text-slate-500 mt-1">{item.adCount} ads</p>
+                          </div>
+                          <div className="space-y-3 text-sm">
+                            <div>
+                              <div className="text-slate-400 text-xs">Conv Rate</div>
+                              <div className="font-bold text-white text-xl">{item.convRate.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400 text-xs">CTR</div>
+                              <div className="font-bold text-white">{item.ctr.toFixed(2)}%</div>
+                            </div>
+                            <div>
+                              <div className="text-slate-400 text-xs">CPA</div>
+                              <div className="font-bold text-white">{metadata?.currency || 'CZK'} {item.cpa.toFixed(0)}</div>
+                            </div>
+                            <div className="pt-2 border-t border-slate-700">
+                              <div className="text-slate-500 text-xs">{item.conversions.toFixed(0)} conversions</div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Reality Check:</strong> Google's Ad Strength doesn't always predict performance. Focus on actual conv rate and CPA, not the label.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* BUDGET EFFICIENCY */}
+            {budgetInsights.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">💰</span> Budget Optimization Opportunities
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Wasted spend to cut and scaling opportunities</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+                    
+                    {/* Wasted Spend */}
+                    <div>
+                      <h3 className="text-lg font-bold text-red-400 mb-4 flex items-center gap-2">
+                        <span>⚠️</span> Wasted Spend
+                      </h3>
+                      <div className="space-y-3">
+                        {budgetInsights.filter(i => i.type === 'wasted').map((insight, idx) => (
+                          <div 
+                            key={idx} 
+                            className="p-4 rounded-xl bg-red-950/20 border-2 border-red-900/50"
+                          >
+                            <div className="flex items-start justify-between mb-2">
+                              <div className="flex-1 pr-3">
+                                <div className="text-xs text-slate-500 mb-1">
+                                  {insight.assetType === 'headline' ? '📰 Headline' : '📝 Description'}
+                                </div>
+                                <div className="text-sm text-white font-medium line-clamp-2">
+                                  {insight.assetText}
+                                </div>
+                              </div>
+                              <span className="px-2 py-0.5 bg-red-500/20 text-red-300 rounded text-[10px] font-bold shrink-0">
+                                CUT
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
+                              <div>
+                                <div className="text-slate-500">Cost</div>
+                                <div className="font-bold text-white">{metadata?.currency || 'CZK'} {insight.cost.toFixed(0)}</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">Conv Rate</div>
+                                <div className="font-bold text-red-400">{insight.convRate.toFixed(1)}%</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">CPA</div>
+                                <div className="font-bold text-white">{insight.cpa.toFixed(0)}</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">Conv</div>
+                                <div className="font-bold text-white">{insight.conversions.toFixed(0)}</div>
+                              </div>
+                            </div>
+                            <div className="mt-3 pt-3 border-t border-red-900/30">
+                              <div className="text-xs text-slate-400">{insight.recommendation}</div>
+                            </div>
+                          </div>
+                        ))}
+                        {budgetInsights.filter(i => i.type === 'wasted').length === 0 && (
+                          <div className="p-4 text-center text-slate-500 text-sm">
+                            ✅ No obvious wasted spend detected
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Scaling Opportunities */}
+                    <div>
+                      <h3 className="text-lg font-bold text-green-400 mb-4 flex items-center gap-2">
+                        <span>📈</span> Scaling Opportunities
+                      </h3>
+                      <div className="space-y-3">
+                        {budgetInsights.filter(i => i.type === 'scaling').map((insight, idx) => (
+                          <div 
+                            key={idx} 
+                            className="p-4 rounded-xl bg-green-950/20 border-2 border-green-900/50"
+                          >
+                            <div className="flex items-start justify-between mb-2">
+                              <div className="flex-1 pr-3">
+                                <div className="text-xs text-slate-500 mb-1">
+                                  {insight.assetType === 'headline' ? '📰 Headline' : '📝 Description'}
+                                </div>
+                                <div className="text-sm text-white font-medium line-clamp-2">
+                                  {insight.assetText}
+                                </div>
+                              </div>
+                              <span className="px-2 py-0.5 bg-green-500/20 text-green-300 rounded text-[10px] font-bold shrink-0">
+                                SCALE
+                              </span>
+                            </div>
+                            <div className="grid grid-cols-4 gap-2 mt-3 text-xs">
+                              <div>
+                                <div className="text-slate-500">Cost</div>
+                                <div className="font-bold text-white">{metadata?.currency || 'CZK'} {insight.cost.toFixed(0)}</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">Conv Rate</div>
+                                <div className="font-bold text-green-400">{insight.convRate.toFixed(1)}%</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">CPA</div>
+                                <div className="font-bold text-white">{insight.cpa.toFixed(0)}</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-500">Conv</div>
+                                <div className="font-bold text-white">{insight.conversions.toFixed(0)}</div>
+                              </div>
+                            </div>
+                            <div className="mt-3 pt-3 border-t border-green-900/30">
+                              <div className="text-xs text-slate-400">{insight.recommendation}</div>
+                            </div>
+                          </div>
+                        ))}
+                        {budgetInsights.filter(i => i.type === 'scaling').length === 0 && (
+                          <div className="p-4 text-center text-slate-500 text-sm">
+                            💡 No obvious scaling opportunities detected
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Wasted spend = high cost + low conv rate. Scaling ops = high conv rate + low impressions + good CPA.
                     </p>
                   </div>
                 </div>
