@@ -47,9 +47,8 @@ interface CampaignTypeData {
 
 export default function AdsAnalyzerPage() {
   const [campaigns, setCampaigns] = useState<CampaignData[]>([])
-  const [toneData, setToneData] = useState<Record<string, AggregatedMetrics>>({})
-  const [brandData, setBrandData] = useState<Record<string, AggregatedMetrics>>({})
-  const [campaignTypeData, setCampaignTypeData] = useState<CampaignTypeData[]>([])
+  const [toneByType, setToneByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
+  const [brandByType, setBrandByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
   const [topHeadlines, setTopHeadlines] = useState<AssetPerformance[]>([])
   const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
@@ -230,22 +229,48 @@ export default function AdsAnalyzerPage() {
         }
 
         const campMap = new Map<string, CampaignData>();
-        const toneAgg: Record<string, AggregatedMetrics> = {
-          Factual: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+        
+        // Nested structure: toneByType[CW][Factual] = metrics
+        const toneByType: Record<string, Record<string, AggregatedMetrics>> = {
+          CW: {
+            Factual: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          ST: {
+            Factual: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          GN: {
+            Factual: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          Other: {
+            Factual: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          }
         };
 
-        const brandAgg: Record<string, AggregatedMetrics> = {
-          Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
-        };
-
-        const campaignTypeAgg: Record<string, AggregatedMetrics> = {
-          CW: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          ST: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          GN: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-          Other: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+        const brandByType: Record<string, Record<string, AggregatedMetrics>> = {
+          CW: {
+            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          ST: {
+            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          GN: {
+            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          },
+          Other: {
+            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+          }
         };
 
         // Asset tracking
@@ -304,29 +329,23 @@ export default function AdsAnalyzerPage() {
           const brand = analyzeBrand(adText);
           const campaignType = getCampaignType(campName);
 
-          // Aggregate by tone
-          toneAgg[tone].impr += impr;
-          toneAgg[tone].clicks += clicks;
-          toneAgg[tone].cost += cost;
-          toneAgg[tone].conv += conv;
-          toneAgg[tone].rev += rev;
-          toneAgg[tone].adCount += 1;
+          // Aggregate by tone per campaign type
+          const toneData = toneByType[campaignType][tone];
+          toneData.impr += impr;
+          toneData.clicks += clicks;
+          toneData.cost += cost;
+          toneData.conv += conv;
+          toneData.rev += rev;
+          toneData.adCount += 1;
 
-          // Aggregate by brand
-          brandAgg[brand].impr += impr;
-          brandAgg[brand].clicks += clicks;
-          brandAgg[brand].cost += cost;
-          brandAgg[brand].conv += conv;
-          brandAgg[brand].rev += rev;
-          brandAgg[brand].adCount += 1;
-
-          // Aggregate by campaign type
-          campaignTypeAgg[campaignType].impr += impr;
-          campaignTypeAgg[campaignType].clicks += clicks;
-          campaignTypeAgg[campaignType].cost += cost;
-          campaignTypeAgg[campaignType].conv += conv;
-          campaignTypeAgg[campaignType].rev += rev;
-          campaignTypeAgg[campaignType].adCount += 1;
+          // Aggregate by brand per campaign type
+          const brandData = brandByType[campaignType][brand];
+          brandData.impr += impr;
+          brandData.clicks += clicks;
+          brandData.cost += cost;
+          brandData.conv += conv;
+          brandData.rev += rev;
+          brandData.adCount += 1;
 
           // Aggregate by campaign
           if (!campMap.has(campName)) {
@@ -370,26 +389,8 @@ export default function AdsAnalyzerPage() {
           .slice(0, 10);
 
         setCampaigns(Array.from(campMap.values()));
-        setToneData(toneAgg);
-        setBrandData(brandAgg);
-        
-        // Prepare campaign type data with labels
-        const campaignTypeLabels: Record<string, string> = {
-          CW: 'CW - Brandové kampaně',
-          ST: 'ST - Strategické kampaně',
-          GN: 'GN - Generické kampaně',
-          Other: 'Ostatní kampaně'
-        };
-        
-        const campaignTypes: CampaignTypeData[] = Object.entries(campaignTypeAgg)
-          .filter(([_, data]) => data.adCount > 0) // Only show types with data
-          .map(([type, data]) => ({
-            name: type,
-            label: campaignTypeLabels[type] || type,
-            data
-          }));
-        
-        setCampaignTypeData(campaignTypes);
+        setToneByType(toneByType);
+        setBrandByType(brandByType);
         setTopHeadlines(headlinePerf);
         setTopDescriptions(descriptionPerf);
         setMetadata({
@@ -478,7 +479,7 @@ export default function AdsAnalyzerPage() {
         </div>
 
         {/* RESULTS */}
-        {Object.keys(toneData).length > 0 && metadata && (
+        {Object.keys(toneByType).length > 0 && metadata && (
           <div className="animate-in fade-in duration-500 space-y-8">
             
             {/* METADATA BAR */}
@@ -501,190 +502,182 @@ export default function AdsAnalyzerPage() {
               </div>
             </div>
 
-            {/* TONE ANALYSIS */}
-            <div>
-              <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
-                <span className="w-1 h-8 bg-gradient-to-b from-blue-500 to-rose-500 rounded-full"></span>
-                Copywriting Tone Analysis
-              </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                
-                {['Factual', 'Emotional'].map(tone => {
-                  const data = toneData[tone];
-                  const m = calcMetrics(data);
-                  const isFact = tone === 'Factual';
-                  
-                  const otherTone = isFact ? 'Emotional' : 'Factual';
-                  const mOther = calcMetrics(toneData[otherTone]);
+            {/* TONE ANALYSIS BY CAMPAIGN TYPE */}
+            {['CW', 'ST', 'GN'].map(campaignType => {
+              const toneData = toneByType[campaignType];
+              if (!toneData) return null;
+              
+              // Check if this campaign type has any data
+              const totalAds = Object.values(toneData).reduce((sum, d) => sum + d.adCount, 0);
+              if (totalAds === 0) return null;
 
-                  return (
-                    <div key={tone} className={`relative p-6 rounded-2xl border-2 ${isFact ? 'bg-blue-950/20 border-blue-900/50' : 'bg-rose-950/20 border-rose-900/50'}`}>
-                      <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
-                        <div>
-                          <h3 className={`text-2xl font-black ${isFact ? 'text-blue-400' : 'text-rose-400'}`}>
-                            {tone} Tone
-                          </h3>
-                          <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
-                        </div>
-                        <div className="text-right">
-                          <p className="text-xs text-slate-500">Total Spend</p>
-                          <p className="text-lg font-bold text-white">{formatVal(data.cost, 'curr')}</p>
-                        </div>
-                      </div>
+              const typeLabels: Record<string, string> = {
+                CW: 'CW - Brandové kampaně',
+                ST: 'ST - Strategické kampaně',
+                GN: 'GN - Generické kampaně'
+              };
 
-                      <div className="grid grid-cols-2 gap-6">
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
-                          <p className="text-2xl font-black text-white flex items-center gap-2">
-                            {formatVal(m.ctr, 'pct')}
-                            {m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">ROAS</p>
-                          <p className="text-2xl font-black text-white flex items-center gap-2">
-                            {formatVal(m.roas, 'roas')}
-                            {m.roas > mOther.roas && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
-                          <p className="text-xl font-bold text-slate-300">{formatVal(m.convRate, 'pct')}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CPC</p>
-                          <p className="text-xl font-bold text-slate-300 flex items-center gap-2">
-                            {formatVal(m.cpc, 'curr')}
-                            {m.cpc < mOther.cpc && <span className="text-[10px] px-1.5 py-0.5 bg-emerald-900/50 text-emerald-400 rounded">Cheaper</span>}
-                          </p>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
+              const typeColors: Record<string, string> = {
+                CW: 'from-amber-500 to-orange-500',
+                ST: 'from-cyan-500 to-blue-500',
+                GN: 'from-violet-500 to-purple-500'
+              };
 
-            {/* BRAND ANALYSIS */}
-            <div>
-              <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
-                <span className="w-1 h-8 bg-gradient-to-b from-purple-500 to-pink-500 rounded-full"></span>
-                Brand Presence Analysis
-              </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                
-                {['Brand', 'Non-Brand'].map(brand => {
-                  const data = brandData[brand];
-                  const m = calcMetrics(data);
-                  const isBrand = brand === 'Brand';
-                  
-                  const otherBrand = isBrand ? 'Non-Brand' : 'Brand';
-                  const mOther = calcMetrics(brandData[otherBrand]);
-
-                  return (
-                    <div key={brand} className={`relative p-6 rounded-2xl border-2 ${isBrand ? 'bg-purple-950/20 border-purple-900/50' : 'bg-slate-900/20 border-slate-800'}`}>
-                      <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
-                        <div>
-                          <h3 className={`text-2xl font-black ${isBrand ? 'text-purple-400' : 'text-slate-400'}`}>
-                            {brand}
-                          </h3>
-                          <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
-                        </div>
-                        <div className="text-right">
-                          <p className="text-xs text-slate-500">Total Spend</p>
-                          <p className="text-lg font-bold text-white">{formatVal(data.cost, 'curr')}</p>
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-6">
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
-                          <p className="text-2xl font-black text-white flex items-center gap-2">
-                            {formatVal(m.ctr, 'pct')}
-                            {m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
-                          <p className="text-2xl font-black text-white flex items-center gap-2">
-                            {formatVal(m.convRate, 'pct')}
-                            {m.convRate > mOther.convRate && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
-                          </p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CPC</p>
-                          <p className="text-xl font-bold text-slate-300">{formatVal(m.cpc, 'curr')}</p>
-                        </div>
-                        <div>
-                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">ROAS</p>
-                          <p className="text-xl font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-
-            {/* CAMPAIGN TYPE ANALYSIS */}
-            {campaignTypeData.length > 0 && (
-              <div>
-                <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
-                  <span className="w-1 h-8 bg-gradient-to-b from-amber-500 to-orange-500 rounded-full"></span>
-                  Performance by Campaign Purpose
-                </h2>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  
-                  {campaignTypeData.map(({ name, label, data }) => {
-                    const m = calcMetrics(data);
+              return (
+                <div key={`tone-${campaignType}`}>
+                  <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
+                    <span className={`w-1 h-8 bg-gradient-to-b ${typeColors[campaignType]} rounded-full`}></span>
+                    Tone Analysis: {typeLabels[campaignType]}
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                     
-                    // Color schemes per type
-                    const colors: Record<string, { bg: string, border: string, text: string }> = {
-                      CW: { bg: 'bg-amber-950/20', border: 'border-amber-900/50', text: 'text-amber-400' },
-                      ST: { bg: 'bg-cyan-950/20', border: 'border-cyan-900/50', text: 'text-cyan-400' },
-                      GN: { bg: 'bg-violet-950/20', border: 'border-violet-900/50', text: 'text-violet-400' },
-                      Other: { bg: 'bg-slate-900/20', border: 'border-slate-800', text: 'text-slate-400' }
-                    };
-                    
-                    const color = colors[name] || colors.Other;
+                    {['Factual', 'Emotional'].map(tone => {
+                      const data = toneData[tone];
+                      if (data.adCount === 0) return null;
+                      
+                      const m = calcMetrics(data);
+                      const isFact = tone === 'Factual';
+                      
+                      const otherTone = isFact ? 'Emotional' : 'Factual';
+                      const otherData = toneData[otherTone];
+                      const mOther = calcMetrics(otherData);
 
-                    return (
-                      <div key={name} className={`relative p-6 rounded-2xl border-2 ${color.bg} ${color.border}`}>
-                        <div className="mb-6 border-b border-slate-800 pb-4">
-                          <h3 className={`text-xl font-black ${color.text}`}>
-                            {label}
-                          </h3>
-                          <p className="text-xs text-slate-500 mt-1">{data.adCount} ads</p>
-                        </div>
+                      return (
+                        <div key={tone} className={`relative p-6 rounded-2xl border-2 ${isFact ? 'bg-blue-950/20 border-blue-900/50' : 'bg-rose-950/20 border-rose-900/50'}`}>
+                          <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
+                            <div>
+                              <h3 className={`text-2xl font-black ${isFact ? 'text-blue-400' : 'text-rose-400'}`}>
+                                {tone} Tone
+                              </h3>
+                              <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-xs text-slate-500">Total Spend</p>
+                              <p className="text-lg font-bold text-white">{formatVal(data.cost, 'curr')}</p>
+                            </div>
+                          </div>
 
-                        <div className="space-y-4">
-                          <div className="flex justify-between items-center">
-                            <p className="text-xs text-slate-400 uppercase font-bold">CTR</p>
-                            <p className="text-lg font-black text-white">{formatVal(m.ctr, 'pct')}</p>
-                          </div>
-                          <div className="flex justify-between items-center">
-                            <p className="text-xs text-slate-400 uppercase font-bold">Conv. Rate</p>
-                            <p className="text-lg font-black text-white">{formatVal(m.convRate, 'pct')}</p>
-                          </div>
-                          <div className="flex justify-between items-center">
-                            <p className="text-xs text-slate-400 uppercase font-bold">CPC</p>
-                            <p className="text-sm font-bold text-slate-300">{formatVal(m.cpc, 'curr')}</p>
-                          </div>
-                          <div className="flex justify-between items-center">
-                            <p className="text-xs text-slate-400 uppercase font-bold">ROAS</p>
-                            <p className="text-sm font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
-                          </div>
-                          <div className="flex justify-between items-center pt-3 border-t border-slate-700">
-                            <p className="text-xs text-slate-500 uppercase font-bold">Total Spend</p>
-                            <p className="text-sm font-bold text-white">{formatVal(data.cost, 'curr')}</p>
+                          <div className="grid grid-cols-2 gap-6">
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
+                              <p className="text-2xl font-black text-white flex items-center gap-2">
+                                {formatVal(m.ctr, 'pct')}
+                                {otherData.adCount > 0 && m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">ROAS</p>
+                              <p className="text-2xl font-black text-white flex items-center gap-2">
+                                {formatVal(m.roas, 'roas')}
+                                {otherData.adCount > 0 && m.roas > mOther.roas && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
+                              <p className="text-xl font-bold text-slate-300">{formatVal(m.convRate, 'pct')}</p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">CPC</p>
+                              <p className="text-xl font-bold text-slate-300 flex items-center gap-2">
+                                {formatVal(m.cpc, 'curr')}
+                                {otherData.adCount > 0 && m.cpc < mOther.cpc && <span className="text-[10px] px-1.5 py-0.5 bg-emerald-900/50 text-emerald-400 rounded">Cheaper</span>}
+                              </p>
+                            </div>
                           </div>
                         </div>
-                      </div>
-                    )
-                  })}
+                      )
+                    })}
+                  </div>
                 </div>
-              </div>
-            )}
+              );
+            })}
+
+            {/* BRAND ANALYSIS BY CAMPAIGN TYPE */}
+            {['CW', 'ST', 'GN'].map(campaignType => {
+              const brandData = brandByType[campaignType];
+              if (!brandData) return null;
+              
+              // Check if this campaign type has any data
+              const totalAds = Object.values(brandData).reduce((sum, d) => sum + d.adCount, 0);
+              if (totalAds === 0) return null;
+
+              const typeLabels: Record<string, string> = {
+                CW: 'CW - Brandové kampaně',
+                ST: 'ST - Strategické kampaně',
+                GN: 'GN - Generické kampaně'
+              };
+
+              const typeColors: Record<string, string> = {
+                CW: 'from-amber-500 to-orange-500',
+                ST: 'from-cyan-500 to-blue-500',
+                GN: 'from-violet-500 to-purple-500'
+              };
+
+              return (
+                <div key={`brand-${campaignType}`}>
+                  <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
+                    <span className={`w-1 h-8 bg-gradient-to-b ${typeColors[campaignType]} rounded-full`}></span>
+                    Brand Presence: {typeLabels[campaignType]}
+                  </h2>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                    
+                    {['Brand', 'Non-Brand'].map(brand => {
+                      const data = brandData[brand];
+                      if (data.adCount === 0) return null;
+                      
+                      const m = calcMetrics(data);
+                      const isBrand = brand === 'Brand';
+                      
+                      const otherBrand = isBrand ? 'Non-Brand' : 'Brand';
+                      const otherData = brandData[otherBrand];
+                      const mOther = calcMetrics(otherData);
+
+                      return (
+                        <div key={brand} className={`relative p-6 rounded-2xl border-2 ${isBrand ? 'bg-purple-950/20 border-purple-900/50' : 'bg-slate-900/20 border-slate-800'}`}>
+                          <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
+                            <div>
+                              <h3 className={`text-2xl font-black ${isBrand ? 'text-purple-400' : 'text-slate-400'}`}>
+                                {brand}
+                              </h3>
+                              <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
+                            </div>
+                            <div className="text-right">
+                              <p className="text-xs text-slate-500">Total Spend</p>
+                              <p className="text-lg font-bold text-white">{formatVal(data.cost, 'curr')}</p>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-6">
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
+                              <p className="text-2xl font-black text-white flex items-center gap-2">
+                                {formatVal(m.ctr, 'pct')}
+                                {otherData.adCount > 0 && m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
+                              <p className="text-2xl font-black text-white flex items-center gap-2">
+                                {formatVal(m.convRate, 'pct')}
+                                {otherData.adCount > 0 && m.convRate > mOther.convRate && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                              </p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">CPC</p>
+                              <p className="text-xl font-bold text-slate-300">{formatVal(m.cpc, 'curr')}</p>
+                            </div>
+                            <div>
+                              <p className="text-xs text-slate-400 uppercase font-bold mb-1">ROAS</p>
+                              <p className="text-xl font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
+                            </div>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              );
+            })}
 
             {/* TOP PERFORMING ASSETS */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
