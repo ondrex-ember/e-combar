@@ -185,6 +185,8 @@ export default function AdsAnalyzerPage() {
   const [detectedBrands, setDetectedBrands] = useState<string[]>([])
   const [categoryDetectionMode, setCategoryDetectionMode] = useState<'manual' | 'combined'>('manual')
   const [categoryByType, setCategoryByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
+  const [bestToneExamples, setBestToneExamples] = useState<Record<string, Record<string, { headline: string, convRate: number }>>>({})
+  const [bestCategoryExamples, setBestCategoryExamples] = useState<Record<string, Record<string, { headline: string, convRate: number }>>>({})
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -693,6 +695,19 @@ export default function AdsAnalyzerPage() {
           });
         });
 
+        // Best examples tracking for Tone and Category cards
+        const bestToneExamples: Record<string, Record<string, { headline: string, convRate: number }>> = {};
+        const bestCategoryExamples: Record<string, Record<string, { headline: string, convRate: number }>> = {};
+        
+        // Initialize best examples structures
+        campaignTypes.forEach(type => {
+          bestToneExamples[type] = { Factual: { headline: '', convRate: 0 }, Emotional: { headline: '', convRate: 0 }, Mixed: { headline: '', convRate: 0 } };
+          bestCategoryExamples[type] = {};
+          activeCategoryNames.forEach(catName => {
+            bestCategoryExamples[type][catName] = { headline: '', convRate: 0 };
+          });
+        });
+
         // Asset tracking
         const headlineMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
         const descriptionMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
@@ -937,11 +952,26 @@ export default function AdsAnalyzerPage() {
           toneData.conv += conv;
           toneData.rev += rev;
           toneData.adCount += 1;
+          
+          // Track best example for this tone
+          if (headlines.length > 0 && clicks > 0) {
+            const currentConvRate = (conv / clicks) * 100;
+            if (currentConvRate > bestToneExamples[campaignType][tone].convRate) {
+              bestToneExamples[campaignType][tone] = {
+                headline: headlines[0], // Use first headline as example
+                convRate: currentConvRate
+              };
+            }
+          }
 
           // Aggregate by category per campaign type
           if (!categoryByType[campaignType][category]) {
             // Create category on the fly if it doesn't exist (shouldn't happen but safety check)
             categoryByType[campaignType][category] = { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 };
+            // Also init best example for this new category
+            if (!bestCategoryExamples[campaignType][category]) {
+              bestCategoryExamples[campaignType][category] = { headline: '', convRate: 0 };
+            }
           }
           const categoryData = categoryByType[campaignType][category];
           categoryData.impr += impr;
@@ -950,6 +980,17 @@ export default function AdsAnalyzerPage() {
           categoryData.conv += conv;
           categoryData.rev += rev;
           categoryData.adCount += 1;
+          
+          // Track best example for this category
+          if (headlines.length > 0 && clicks > 0) {
+            const currentConvRate = (conv / clicks) * 100;
+            if (currentConvRate > bestCategoryExamples[campaignType][category].convRate) {
+              bestCategoryExamples[campaignType][category] = {
+                headline: headlines[0],
+                convRate: currentConvRate
+              };
+            }
+          }
 
           // Aggregate by campaign
           if (!campMap.has(campName)) {
@@ -1203,6 +1244,8 @@ export default function AdsAnalyzerPage() {
         setCampaigns(Array.from(campMap.values()));
         setToneByType(toneByType);
         setCategoryByType(categoryByType);
+        setBestToneExamples(bestToneExamples);
+        setBestCategoryExamples(bestCategoryExamples);
         setTopHeadlines(headlinePerf);
         setTopDescriptions(descriptionPerf);
         setHeadlinePositions(positionPerf);
@@ -1647,6 +1690,16 @@ export default function AdsAnalyzerPage() {
                               </p>
                             </div>
                           </div>
+                          
+                          {/* Best Example */}
+                          {bestToneExamples[campaignType]?.[tone]?.headline && (
+                            <div className="mt-4 pt-4 border-t border-slate-700/50">
+                              <p className="text-[10px] text-slate-500 uppercase tracking-wide mb-1">Example:</p>
+                              <p className="text-sm italic text-slate-300 line-clamp-2">
+                                "{bestToneExamples[campaignType][tone].headline}"
+                              </p>
+                            </div>
+                          )}
                         </div>
                       )
                     })}
@@ -1752,6 +1805,16 @@ export default function AdsAnalyzerPage() {
                               <p className="text-xl font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
                             </div>
                           </div>
+                          
+                          {/* Best Example */}
+                          {bestCategoryExamples[campaignType]?.[name]?.headline && (
+                            <div className="mt-4 pt-4 border-t border-slate-700/50">
+                              <p className="text-[10px] text-slate-500 uppercase tracking-wide mb-1">Example:</p>
+                              <p className="text-sm italic text-slate-300 line-clamp-2">
+                                "{bestCategoryExamples[campaignType][name].headline}"
+                              </p>
+                            </div>
+                          )}
                         </div>
                       )
                     })}
