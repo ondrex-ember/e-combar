@@ -1838,60 +1838,7 @@ export default function AdsAnalyzerPage() {
               </div>
             )}
 
-            {/* QUESTIONS vs STATEMENTS */}
-            {questionAnalysis.length === 2 && (
-              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
-                <div className="p-6 border-b border-slate-800">
-                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
-                    <span className="text-2xl">❓</span> Questions vs Statements
-                  </h2>
-                  <p className="text-sm text-slate-400 mt-1">Which messaging style performs better</p>
-                </div>
-                <div className="p-6">
-                  <div className="grid grid-cols-2 gap-6">
-                    {questionAnalysis.map(item => {
-                      const maxConvRate = Math.max(...questionAnalysis.map(q => q.convRate));
-                      const isWinner = item.convRate === maxConvRate && item.adCount > 0;
-                      
-                      return (
-                        <div 
-                          key={item.label} 
-                          className={`p-6 rounded-xl border-2 ${
-                            isWinner 
-                              ? 'bg-purple-950/30 border-purple-900/50' 
-                              : 'bg-slate-800/30 border-slate-700'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between mb-4">
-                            <h3 className="text-lg font-bold text-white">{item.label}</h3>
-                            {isWinner && (
-                              <span className="px-3 py-1 bg-purple-900/50 text-purple-400 rounded-full text-xs font-bold">
-                                🏆 Winner
-                              </span>
-                            )}
-                          </div>
-                          <div className="text-sm text-slate-400 mb-4">{item.adCount} headlines</div>
-                          <div className="space-y-3">
-                            <div>
-                              <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
-                              <div className="text-2xl font-bold text-purple-400">{item.convRate.toFixed(2)}%</div>
-                            </div>
-                            <div className="grid grid-cols-2 gap-4 text-xs">
-                              <div>
-                                <div className="text-slate-400">CTR</div>
-                                <div className="font-bold text-white">{item.ctr.toFixed(2)}%</div>
-                              </div>
-                              <div>
-                                <div className="text-slate-400">Conversions</div>
-                                <div className="font-bold text-white">{item.conversions.toFixed(0)}</div>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      );
-                    })}
-                  </div>
-                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                 <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
                     <p className="text-sm text-slate-400">
                       💡 <strong className="text-white">Tip:</strong> Questions engage curiosity ("Looking for...?") while statements assert value ("Get..."). Test both to find your audience's preference.
                     </p>
