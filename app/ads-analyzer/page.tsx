@@ -39,10 +39,17 @@ interface ReportMetadata {
   totalRows: number;
 }
 
+interface CampaignTypeData {
+  name: string;
+  label: string;
+  data: AggregatedMetrics;
+}
+
 export default function AdsAnalyzerPage() {
   const [campaigns, setCampaigns] = useState<CampaignData[]>([])
   const [toneData, setToneData] = useState<Record<string, AggregatedMetrics>>({})
   const [brandData, setBrandData] = useState<Record<string, AggregatedMetrics>>({})
+  const [campaignTypeData, setCampaignTypeData] = useState<CampaignTypeData[]>([])
   const [topHeadlines, setTopHeadlines] = useState<AssetPerformance[]>([])
   const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
@@ -89,6 +96,14 @@ export default function AdsAnalyzerPage() {
   const analyzeBrand = (text: string): 'Brand' | 'Non-Brand' => {
     const brandScore = (text.match(brandPatterns) || []).length;
     return brandScore > 0 ? 'Brand' : 'Non-Brand';
+  }
+
+  const getCampaignType = (campaignName: string): 'CW' | 'ST' | 'GN' | 'Other' => {
+    const upper = campaignName.toUpperCase();
+    if (upper.startsWith('CW ') || upper.startsWith('CW_') || upper.startsWith('CW-') || upper.startsWith('CW|')) return 'CW';
+    if (upper.startsWith('ST ') || upper.startsWith('ST_') || upper.startsWith('ST-') || upper.startsWith('ST|')) return 'ST';
+    if (upper.startsWith('GN ') || upper.startsWith('GN_') || upper.startsWith('GN-') || upper.startsWith('GN|')) return 'GN';
+    return 'Other';
   }
 
   // === CSV PARSER ===
@@ -226,6 +241,13 @@ export default function AdsAnalyzerPage() {
           'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
         };
 
+        const campaignTypeAgg: Record<string, AggregatedMetrics> = {
+          CW: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+          ST: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+          GN: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+          Other: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+        };
+
         // Asset tracking
         const headlineMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
         const descriptionMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
@@ -280,6 +302,7 @@ export default function AdsAnalyzerPage() {
           let adText = [...headlines, ...descriptions].join(' ');
           const tone = analyzeTone(adText);
           const brand = analyzeBrand(adText);
+          const campaignType = getCampaignType(campName);
 
           // Aggregate by tone
           toneAgg[tone].impr += impr;
@@ -296,6 +319,14 @@ export default function AdsAnalyzerPage() {
           brandAgg[brand].conv += conv;
           brandAgg[brand].rev += rev;
           brandAgg[brand].adCount += 1;
+
+          // Aggregate by campaign type
+          campaignTypeAgg[campaignType].impr += impr;
+          campaignTypeAgg[campaignType].clicks += clicks;
+          campaignTypeAgg[campaignType].cost += cost;
+          campaignTypeAgg[campaignType].conv += conv;
+          campaignTypeAgg[campaignType].rev += rev;
+          campaignTypeAgg[campaignType].adCount += 1;
 
           // Aggregate by campaign
           if (!campMap.has(campName)) {
@@ -341,6 +372,24 @@ export default function AdsAnalyzerPage() {
         setCampaigns(Array.from(campMap.values()));
         setToneData(toneAgg);
         setBrandData(brandAgg);
+        
+        // Prepare campaign type data with labels
+        const campaignTypeLabels: Record<string, string> = {
+          CW: 'CW - Brandové kampaně',
+          ST: 'ST - Strategické kampaně',
+          GN: 'GN - Generické kampaně',
+          Other: 'Ostatní kampaně'
+        };
+        
+        const campaignTypes: CampaignTypeData[] = Object.entries(campaignTypeAgg)
+          .filter(([_, data]) => data.adCount > 0) // Only show types with data
+          .map(([type, data]) => ({
+            name: type,
+            label: campaignTypeLabels[type] || type,
+            data
+          }));
+        
+        setCampaignTypeData(campaignTypes);
         setTopHeadlines(headlinePerf);
         setTopDescriptions(descriptionPerf);
         setMetadata({
@@ -576,6 +625,66 @@ export default function AdsAnalyzerPage() {
                 })}
               </div>
             </div>
+
+            {/* CAMPAIGN TYPE ANALYSIS */}
+            {campaignTypeData.length > 0 && (
+              <div>
+                <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
+                  <span className="w-1 h-8 bg-gradient-to-b from-amber-500 to-orange-500 rounded-full"></span>
+                  Performance by Campaign Purpose
+                </h2>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  
+                  {campaignTypeData.map(({ name, label, data }) => {
+                    const m = calcMetrics(data);
+                    
+                    // Color schemes per type
+                    const colors: Record<string, { bg: string, border: string, text: string }> = {
+                      CW: { bg: 'bg-amber-950/20', border: 'border-amber-900/50', text: 'text-amber-400' },
+                      ST: { bg: 'bg-cyan-950/20', border: 'border-cyan-900/50', text: 'text-cyan-400' },
+                      GN: { bg: 'bg-violet-950/20', border: 'border-violet-900/50', text: 'text-violet-400' },
+                      Other: { bg: 'bg-slate-900/20', border: 'border-slate-800', text: 'text-slate-400' }
+                    };
+                    
+                    const color = colors[name] || colors.Other;
+
+                    return (
+                      <div key={name} className={`relative p-6 rounded-2xl border-2 ${color.bg} ${color.border}`}>
+                        <div className="mb-6 border-b border-slate-800 pb-4">
+                          <h3 className={`text-xl font-black ${color.text}`}>
+                            {label}
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">{data.adCount} ads</p>
+                        </div>
+
+                        <div className="space-y-4">
+                          <div className="flex justify-between items-center">
+                            <p className="text-xs text-slate-400 uppercase font-bold">CTR</p>
+                            <p className="text-lg font-black text-white">{formatVal(m.ctr, 'pct')}</p>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <p className="text-xs text-slate-400 uppercase font-bold">Conv. Rate</p>
+                            <p className="text-lg font-black text-white">{formatVal(m.convRate, 'pct')}</p>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <p className="text-xs text-slate-400 uppercase font-bold">CPC</p>
+                            <p className="text-sm font-bold text-slate-300">{formatVal(m.cpc, 'curr')}</p>
+                          </div>
+                          <div className="flex justify-between items-center">
+                            <p className="text-xs text-slate-400 uppercase font-bold">ROAS</p>
+                            <p className="text-sm font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
+                          </div>
+                          <div className="flex justify-between items-center pt-3 border-t border-slate-700">
+                            <p className="text-xs text-slate-500 uppercase font-bold">Total Spend</p>
+                            <p className="text-sm font-bold text-white">{formatVal(data.cost, 'curr')}</p>
+                          </div>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* TOP PERFORMING ASSETS */}
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
