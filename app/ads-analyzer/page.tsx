@@ -10,6 +10,17 @@ interface AggregatedMetrics {
   adCount: number;
 }
 
+interface CustomCategory {
+  id: string;
+  name: string;
+  keywords: string[];
+  color: string; // For UI theming
+}
+
+interface CategoryMetrics extends AggregatedMetrics {
+  categoryName: string;
+}
+
 interface CalculatedMetrics {
   ctr: number;
   cpc: number;
@@ -155,7 +166,6 @@ interface CampaignTypeData {
 export default function AdsAnalyzerPage() {
   const [campaigns, setCampaigns] = useState<CampaignData[]>([])
   const [toneByType, setToneByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
-  const [brandByType, setBrandByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
   const [topHeadlines, setTopHeadlines] = useState<AssetPerformance[]>([])
   const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
   const [headlinePositions, setHeadlinePositions] = useState<PositionPerformance[]>([])
@@ -167,10 +177,14 @@ export default function AdsAnalyzerPage() {
   const [uspAnalysis, setUspAnalysis] = useState<USPAnalysis[]>([])
   const [topCombinations, setTopCombinations] = useState<AssetCombination[]>([])
   const [budgetInsights, setBudgetInsights] = useState<BudgetInsight[]>([])
-  const [brandKeywords, setBrandKeywords] = useState<string[]>([])
+  const [customCategories, setCustomCategories] = useState<CustomCategory[]>([
+    { id: '1', name: '', keywords: [], color: 'purple' },
+    { id: '2', name: '', keywords: [], color: 'blue' },
+    { id: '3', name: '', keywords: [], color: 'pink' }
+  ])
   const [detectedBrands, setDetectedBrands] = useState<string[]>([])
-  const [brandDetectionMode, setBrandDetectionMode] = useState<'manual' | 'combined'>('manual')
-  const [brandDetectionStatus, setBrandDetectionStatus] = useState<'none' | 'manual' | 'auto' | 'confirmed'>('none')
+  const [categoryDetectionMode, setCategoryDetectionMode] = useState<'manual' | 'combined'>('manual')
+  const [categoryByType, setCategoryByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -236,31 +250,37 @@ export default function AdsAnalyzerPage() {
     }
   }
 
-  // Improved brand analysis using user keywords or auto-detected brands
-  const analyzeBrandSmart = (headlines: string[]): 'Brand' | 'Non-Brand' => {
-    // Determine which keywords to use based on mode
-    let keywords: string[] = [];
+  // Improved category analysis using custom categories
+  const analyzeCategoryMatch = (headlines: string[]): string => {
+    // Get all active categories (those with name and keywords)
+    const activeCategories = customCategories.filter(c => c.name && c.keywords.length > 0);
     
-    if (brandDetectionMode === 'manual') {
-      // Mode 1: Only user-provided keywords
-      keywords = brandKeywords.length > 0 ? brandKeywords : detectedBrands;
-    } else {
-      // Mode 2: Combined (user keywords + detected brands)
-      const combined = [...brandKeywords, ...detectedBrands];
-      keywords = Array.from(new Set(combined)); // Remove duplicates
+    if (activeCategories.length === 0) {
+      // No categories defined - return 'Uncategorized'
+      return 'Uncategorized';
     }
     
-    if (keywords.length === 0) {
-      // Fallback to old logic if no keywords available
-      const headlineText = headlines.join(' ');
-      return analyzeBrand(headlineText);
-    }
-    
-    // Search only in headlines (not descriptions)
+    // Prepare keywords based on detection mode
     const headlineText = headlines.join(' ').toLowerCase();
-    const hasBrand = keywords.some(kw => headlineText.includes(kw.toLowerCase()));
     
-    return hasBrand ? 'Brand' : 'Non-Brand';
+    // Check each category in order
+    for (const category of activeCategories) {
+      let keywords = category.keywords;
+      
+      // If combined mode and this is first category, merge with detected brands
+      if (categoryDetectionMode === 'combined' && category.id === '1' && detectedBrands.length > 0) {
+        keywords = [...keywords, ...detectedBrands];
+      }
+      
+      // Check if any keyword matches
+      const hasMatch = keywords.some(kw => headlineText.includes(kw.toLowerCase()));
+      if (hasMatch) {
+        return category.name;
+      }
+    }
+    
+    // No match found
+    return 'Uncategorized';
   }
 
   const getCampaignType = (campaignName: string): 'CW' | 'ST' | 'GN' | 'Other' => {
@@ -562,9 +582,11 @@ export default function AdsAnalyzerPage() {
         let roasFormatDetected = '';
         let roasSampleChecked = false;
         
-        // Auto-detect brand keywords from URLs (if user hasn't provided any)
+        // Auto-detect brand keywords from URLs (if user hasn't provided any categories)
         const detectedBrandSet = new Set<string>();
-        if (brandKeywords.length === 0 && colMap.finalUrl !== -1) {
+        const hasActiveCategories = customCategories.some(c => c.name && c.keywords.length > 0);
+        
+        if (!hasActiveCategories && colMap.finalUrl !== -1) {
           // Sample first 50 rows to detect brands from URLs
           for (let i = headerIndex + 1; i < Math.min(headerIndex + 50, rows.length); i++) {
             const cols = parseCSVLine(rows[i]);
@@ -581,10 +603,7 @@ export default function AdsAnalyzerPage() {
           const detected = Array.from(detectedBrandSet).slice(0, 5);
           if (detected.length > 0) {
             setDetectedBrands(detected);
-            setBrandDetectionStatus('auto');
           }
-        } else if (brandKeywords.length > 0) {
-          setBrandDetectionStatus('manual');
         }
 
         const descriptionCols = headers.reduce((acc, h, idx) => {
@@ -633,24 +652,24 @@ export default function AdsAnalyzerPage() {
           }
         };
 
-        const brandByType: Record<string, Record<string, AggregatedMetrics>> = {
-          CW: {
-            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
-          },
-          ST: {
-            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
-          },
-          GN: {
-            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
-          },
-          Other: {
-            Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
-            'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
-          }
-        };
+        // Dynamic category structure based on custom categories
+        // categoryByType[CW][Shop Brand] = metrics
+        const categoryByType: Record<string, Record<string, AggregatedMetrics>> = {};
+        const campaignTypes = ['CW', 'ST', 'GN', 'Other'];
+        
+        // Get active category names
+        const activeCategoryNames = customCategories
+          .filter(c => c.name && c.keywords.length > 0)
+          .map(c => c.name);
+        activeCategoryNames.push('Uncategorized'); // Always include uncategorized
+        
+        // Initialize structure
+        campaignTypes.forEach(type => {
+          categoryByType[type] = {};
+          activeCategoryNames.forEach(catName => {
+            categoryByType[type][catName] = { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 };
+          });
+        });
 
         // Asset tracking
         const headlineMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
@@ -877,10 +896,10 @@ export default function AdsAnalyzerPage() {
             }
           });
 
-          // Analyze tone and brand
+          // Analyze tone and category
           let adText = [...headlines, ...descriptions].join(' ');
           const tone = analyzeTone(adText);
-          const brand = analyzeBrandSmart(headlines); // Use smart detection based on headlines only
+          const category = analyzeCategoryMatch(headlines); // Use custom category detection
           const campaignType = getCampaignType(campName);
 
           // Aggregate by tone per campaign type
@@ -892,14 +911,18 @@ export default function AdsAnalyzerPage() {
           toneData.rev += rev;
           toneData.adCount += 1;
 
-          // Aggregate by brand per campaign type
-          const brandData = brandByType[campaignType][brand];
-          brandData.impr += impr;
-          brandData.clicks += clicks;
-          brandData.cost += cost;
-          brandData.conv += conv;
-          brandData.rev += rev;
-          brandData.adCount += 1;
+          // Aggregate by category per campaign type
+          if (!categoryByType[campaignType][category]) {
+            // Create category on the fly if it doesn't exist (shouldn't happen but safety check)
+            categoryByType[campaignType][category] = { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 };
+          }
+          const categoryData = categoryByType[campaignType][category];
+          categoryData.impr += impr;
+          categoryData.clicks += clicks;
+          categoryData.cost += cost;
+          categoryData.conv += conv;
+          categoryData.rev += rev;
+          categoryData.adCount += 1;
 
           // Aggregate by campaign
           if (!campMap.has(campName)) {
@@ -1152,7 +1175,7 @@ export default function AdsAnalyzerPage() {
 
         setCampaigns(Array.from(campMap.values()));
         setToneByType(toneByType);
-        setBrandByType(brandByType);
+        setCategoryByType(categoryByType);
         setTopHeadlines(headlinePerf);
         setTopDescriptions(descriptionPerf);
         setHeadlinePositions(positionPerf);
@@ -1234,95 +1257,104 @@ export default function AdsAnalyzerPage() {
           <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-blue-400 to-indigo-400 mb-3">
             Advanced Ad Copy Analyzer
           </h1>
-          <p className="text-slate-400 text-lg">Upload your ad-level export. I will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
+          <p className="text-slate-400 text-lg">Upload your ad-level export. I will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Custom Categories</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
         </div>
 
-        {/* BRAND KEYWORDS INPUT */}
+        {/* CUSTOM CATEGORIES INPUT */}
         <div className="bg-gradient-to-r from-purple-950/30 to-blue-950/30 border border-purple-800/50 p-6 rounded-2xl mb-6">
           <div className="flex items-start gap-4">
             <div className="text-3xl">🏷️</div>
             <div className="flex-1">
-              <h3 className="text-lg font-bold text-white mb-2">Brand Keywords (Optional)</h3>
+              <h3 className="text-lg font-bold text-white mb-2">Custom Analysis Categories (Optional)</h3>
               <p className="text-sm text-slate-400 mb-4">
-                Define your brand keywords to improve Brand Presence analysis. Max 5 keywords, comma-separated.
-                {detectedBrands.length > 0 && brandKeywords.length === 0 && (
-                  <span className="block mt-2 text-purple-300">
+                Define up to 3 custom categories to analyze your copy. Leave empty to use default "Uncategorized" mode.
+                {detectedBrands.length > 0 && (
+                  <span className="block mt-2 text-blue-300">
                     💡 Auto-detected from URLs: <strong>{detectedBrands.join(', ')}</strong>
                   </span>
                 )}
               </p>
-              <div className="flex gap-3 mb-4">
-                <input
-                  type="text"
-                  placeholder="e.g., CEWE, fotokniha, fotosvět"
-                  value={brandKeywords.join(', ')}
-                  onChange={(e) => {
-                    const keywords = e.target.value
-                      .split(',')
-                      .map(k => k.trim())
-                      .filter(k => k.length > 0)
-                      .slice(0, 5); // Max 5
-                    setBrandKeywords(keywords);
-                    if (keywords.length > 0) {
-                      setBrandDetectionStatus('manual');
-                    }
-                  }}
-                  className="flex-1 px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:border-purple-500 focus:outline-none"
-                />
-                {detectedBrands.length > 0 && brandKeywords.length === 0 && (
-                  <button
-                    onClick={() => {
-                      setBrandKeywords(detectedBrands);
-                      setBrandDetectionStatus('confirmed');
-                    }}
-                    className="px-4 py-2 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-medium transition-colors"
-                  >
-                    Use Auto-detected
-                  </button>
-                )}
+              
+              {/* Category Inputs */}
+              <div className="space-y-3 mb-4">
+                {customCategories.map((category, idx) => {
+                  const colors = ['purple', 'blue', 'pink'];
+                  const colorClass = colors[idx];
+                  
+                  return (
+                    <div key={category.id} className="grid grid-cols-3 gap-3">
+                      <input
+                        type="text"
+                        placeholder={`Category ${idx + 1} name`}
+                        value={category.name}
+                        onChange={(e) => {
+                          const updated = [...customCategories];
+                          updated[idx] = { ...updated[idx], name: e.target.value };
+                          setCustomCategories(updated);
+                        }}
+                        className={`px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:border-${colorClass}-500 focus:outline-none`}
+                      />
+                      <input
+                        type="text"
+                        placeholder="Keywords (comma-separated)"
+                        value={category.keywords.join(', ')}
+                        onChange={(e) => {
+                          const keywords = e.target.value
+                            .split(',')
+                            .map(k => k.trim())
+                            .filter(k => k.length > 0);
+                          const updated = [...customCategories];
+                          updated[idx] = { ...updated[idx], keywords };
+                          setCustomCategories(updated);
+                        }}
+                        className={`col-span-2 px-4 py-2 bg-slate-900 border border-slate-700 rounded-lg text-white placeholder-slate-500 focus:border-${colorClass}-500 focus:outline-none`}
+                      />
+                    </div>
+                  );
+                })}
               </div>
               
               {/* Detection Mode Radio Buttons */}
-              {brandKeywords.length > 0 && (
+              {customCategories.some(c => c.name && c.keywords.length > 0) && (
                 <div className="mb-4 p-3 bg-slate-900/50 rounded-lg border border-slate-700">
                   <p className="text-xs font-bold text-slate-400 mb-2">DETECTION MODE:</p>
                   <div className="space-y-2">
                     <label className="flex items-start gap-3 cursor-pointer group">
                       <input
                         type="radio"
-                        name="brandMode"
+                        name="categoryMode"
                         value="manual"
-                        checked={brandDetectionMode === 'manual'}
-                        onChange={() => setBrandDetectionMode('manual')}
+                        checked={categoryDetectionMode === 'manual'}
+                        onChange={() => setCategoryDetectionMode('manual')}
                         className="mt-0.5 text-purple-600 focus:ring-purple-500"
                       />
                       <div className="flex-1">
                         <div className="text-sm font-medium text-white group-hover:text-purple-300 transition-colors">
-                          Only from field above
+                          Only from fields above
                         </div>
                         <div className="text-xs text-slate-500">
-                          Use only: <span className="text-purple-400">{brandKeywords.join(', ')}</span>
+                          Use only defined categories
                         </div>
                       </div>
                     </label>
                     <label className="flex items-start gap-3 cursor-pointer group">
                       <input
                         type="radio"
-                        name="brandMode"
+                        name="categoryMode"
                         value="combined"
-                        checked={brandDetectionMode === 'combined'}
-                        onChange={() => setBrandDetectionMode('combined')}
+                        checked={categoryDetectionMode === 'combined'}
+                        onChange={() => setCategoryDetectionMode('combined')}
                         className="mt-0.5 text-purple-600 focus:ring-purple-500"
                       />
                       <div className="flex-1">
                         <div className="text-sm font-medium text-white group-hover:text-purple-300 transition-colors">
-                          Combined (field + domain)
+                          Combined (categories + domain)
                         </div>
                         <div className="text-xs text-slate-500">
                           {detectedBrands.length > 0 ? (
-                            <>Use both: <span className="text-purple-400">{brandKeywords.join(', ')}</span> + <span className="text-blue-400">{detectedBrands.join(', ')}</span></>
+                            <>Merge first category with detected brands: <span className="text-blue-400">{detectedBrands.join(', ')}</span></>
                           ) : (
-                            <>Will combine with auto-detected brands from URLs after upload</>
+                            <>Will combine first category with auto-detected brands from URLs after upload</>
                           )}
                         </div>
                       </div>
@@ -1331,25 +1363,31 @@ export default function AdsAnalyzerPage() {
                 </div>
               )}
               
-              {/* Active Keywords Display */}
-              {brandKeywords.length > 0 && (
-                <div className="mt-3 flex items-center gap-2 text-xs">
-                  <span className="text-green-400">✓ Active:</span>
-                  {brandKeywords.map((kw, idx) => (
-                    <span key={idx} className="px-2 py-1 bg-purple-900/50 text-purple-300 rounded">
-                      {kw}
-                    </span>
-                  ))}
-                  {brandDetectionMode === 'combined' && detectedBrands.length > 0 && (
-                    <>
-                      <span className="text-slate-500">+</span>
-                      {detectedBrands.map((kw, idx) => (
-                        <span key={idx} className="px-2 py-1 bg-blue-900/50 text-blue-300 rounded">
-                          {kw}
+              {/* Active Categories Display */}
+              {customCategories.filter(c => c.name && c.keywords.length > 0).length > 0 && (
+                <div className="mt-3 space-y-2">
+                  <p className="text-xs font-bold text-green-400">✓ Active Categories:</p>
+                  {customCategories.map((cat, idx) => {
+                    if (!cat.name || cat.keywords.length === 0) return null;
+                    const colors = ['purple', 'blue', 'pink'];
+                    const colorClass = colors[idx];
+                    
+                    return (
+                      <div key={cat.id} className="flex items-center gap-2 text-xs">
+                        <span className={`px-2 py-1 bg-${colorClass}-900/50 text-${colorClass}-300 rounded font-medium`}>
+                          {cat.name}
                         </span>
-                      ))}
-                    </>
-                  )}
+                        <span className="text-slate-500">→</span>
+                        <span className="text-slate-400">{cat.keywords.join(', ')}</span>
+                        {categoryDetectionMode === 'combined' && idx === 0 && detectedBrands.length > 0 && (
+                          <>
+                            <span className="text-slate-500">+</span>
+                            <span className="text-blue-400">{detectedBrands.join(', ')}</span>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1463,21 +1501,39 @@ export default function AdsAnalyzerPage() {
                       <strong>○ Position Analysis Unavailable:</strong> Include headline position columns for position performance insights.
                     </div>
                   )}
-                  {brandDetectionStatus === 'none' && (
-                    <div className="mt-2 p-2 bg-red-900/20 border border-red-800/30 rounded text-xs text-red-300">
-                      <strong>⚠️ Brand Keywords Not Defined:</strong> Brand Presence analysis will use fallback detection. Define brand keywords above for accurate results.
-                    </div>
-                  )}
-                  {brandDetectionStatus === 'auto' && (
-                    <div className="mt-2 p-2 bg-blue-900/20 border border-blue-800/30 rounded text-xs text-blue-300">
-                      <strong>ℹ️ Auto-detected Brands:</strong> {detectedBrands.join(', ')}. Click "Use Auto-detected" above to confirm or define your own.
-                    </div>
-                  )}
-                  {brandDetectionStatus === 'confirmed' && (
-                    <div className="mt-2 p-2 bg-green-900/20 border border-green-800/30 rounded text-xs text-green-300">
-                      <strong>✓ Brand Detection Active:</strong> Using {brandKeywords.join(', ')} for Brand Presence analysis.
-                    </div>
-                  )}
+                  {(() => {
+                    const activeCategories = customCategories.filter(c => c.name && c.keywords.length > 0);
+                    const hasCategories = activeCategories.length > 0;
+                    
+                    if (!hasCategories && detectedBrands.length === 0) {
+                      return (
+                        <div className="mt-2 p-2 bg-yellow-900/20 border border-yellow-800/30 rounded text-xs text-yellow-300">
+                          <strong>ℹ️ No Custom Categories:</strong> Analysis will show "Uncategorized" only. Define categories above for deeper insights.
+                        </div>
+                      );
+                    }
+                    
+                    if (!hasCategories && detectedBrands.length > 0) {
+                      return (
+                        <div className="mt-2 p-2 bg-blue-900/20 border border-blue-800/30 rounded text-xs text-blue-300">
+                          <strong>💡 Auto-detected:</strong> {detectedBrands.join(', ')} from URLs. Define categories above to use them.
+                        </div>
+                      );
+                    }
+                    
+                    if (hasCategories) {
+                      return (
+                        <div className="mt-2 p-2 bg-green-900/20 border border-green-800/30 rounded text-xs text-green-300">
+                          <strong>✓ {activeCategories.length} Categories Active:</strong> {activeCategories.map(c => c.name).join(', ')}
+                          {categoryDetectionMode === 'combined' && detectedBrands.length > 0 && (
+                            <span> + {detectedBrands.join(', ')} (combined)</span>
+                          )}
+                        </div>
+                      );
+                    }
+                    
+                    return null;
+                  })()}
                 </div>
               </div>
             </div>
@@ -1572,13 +1628,13 @@ export default function AdsAnalyzerPage() {
               );
             })}
 
-            {/* BRAND ANALYSIS BY CAMPAIGN TYPE */}
+            {/* CUSTOM CATEGORIES ANALYSIS BY CAMPAIGN TYPE */}
             {['CW', 'ST', 'GN'].map(campaignType => {
-              const brandData = brandByType[campaignType];
-              if (!brandData) return null;
+              const categoryData = categoryByType[campaignType];
+              if (!categoryData) return null;
               
               // Check if this campaign type has any data
-              const totalAds = Object.values(brandData).reduce((sum, d) => sum + d.adCount, 0);
+              const totalAds = Object.values(categoryData).reduce((sum, d) => sum + d.adCount, 0);
               if (totalAds === 0) return null;
 
               const typeLabels: Record<string, string> = {
@@ -1592,32 +1648,47 @@ export default function AdsAnalyzerPage() {
                 ST: 'from-cyan-500 to-blue-500',
                 GN: 'from-violet-500 to-purple-500'
               };
+              
+              // Get categories with data
+              const categoriesWithData = Object.entries(categoryData)
+                .filter(([_, data]) => data.adCount > 0)
+                .map(([name, data]) => ({ name, data }));
+              
+              if (categoriesWithData.length === 0) return null;
 
               return (
-                <div key={`brand-${campaignType}`}>
+                <div key={`category-${campaignType}`}>
                   <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
                     <span className={`w-1 h-8 bg-gradient-to-b ${typeColors[campaignType]} rounded-full`}></span>
-                    Brand Presence: {typeLabels[campaignType]}
+                    Custom Categories: {typeLabels[campaignType]}
                   </h2>
-                  <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                  <div className={`grid grid-cols-1 ${categoriesWithData.length > 2 ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-6`}>
                     
-                    {['Brand', 'Non-Brand'].map(brand => {
-                      const data = brandData[brand];
-                      if (data.adCount === 0) return null;
-                      
+                    {categoriesWithData.map(({ name, data }, idx) => {
                       const m = calcMetrics(data);
-                      const isBrand = brand === 'Brand';
                       
-                      const otherBrand = isBrand ? 'Non-Brand' : 'Brand';
-                      const otherData = brandData[otherBrand];
-                      const mOther = calcMetrics(otherData);
+                      // Determine color based on category
+                      const isUncategorized = name === 'Uncategorized';
+                      const categoryColors = ['purple', 'blue', 'pink'];
+                      const categoryIdx = customCategories.findIndex(c => c.name === name);
+                      const colorTheme = isUncategorized ? 'slate' : categoryColors[categoryIdx] || 'slate';
+                      
+                      // Find best category for winner badge
+                      const bestConvRate = Math.max(...categoriesWithData.map(c => calcMetrics(c.data).convRate));
+                      const isWinner = m.convRate === bestConvRate && m.convRate > 0;
 
                       return (
-                        <div key={brand} className={`relative p-6 rounded-2xl border-2 ${isBrand ? 'bg-purple-950/20 border-purple-900/50' : 'bg-slate-900/20 border-slate-800'}`}>
+                        <div key={name} className={`relative p-6 rounded-2xl border-2 ${
+                          isUncategorized 
+                            ? 'bg-slate-900/20 border-slate-800' 
+                            : `bg-${colorTheme}-950/20 border-${colorTheme}-900/50`
+                        }`}>
                           <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
                             <div>
-                              <h3 className={`text-2xl font-black ${isBrand ? 'text-purple-400' : 'text-slate-400'}`}>
-                                {brand}
+                              <h3 className={`text-2xl font-black ${
+                                isUncategorized ? 'text-slate-400' : `text-${colorTheme}-400`
+                              }`}>
+                                {name}
                               </h3>
                               <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
                             </div>
@@ -1632,14 +1703,13 @@ export default function AdsAnalyzerPage() {
                               <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
                               <p className="text-2xl font-black text-white flex items-center gap-2">
                                 {formatVal(m.ctr, 'pct')}
-                                {otherData.adCount > 0 && m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
                               </p>
                             </div>
                             <div>
                               <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
                               <p className="text-2xl font-black text-white flex items-center gap-2">
                                 {formatVal(m.convRate, 'pct')}
-                                {otherData.adCount > 0 && m.convRate > mOther.convRate && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                                {isWinner && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
                               </p>
                             </div>
                             <div>
