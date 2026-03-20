@@ -149,12 +149,20 @@ export default function AdsAnalyzerPage() {
         let dateRange = '';
         let currency = 'CZK';
         
+        // Check first 5 rows for date range (commonly on row 2)
         for (let i = 0; i < Math.min(5, rows.length); i++) {
           const row = rows[i];
-          // Date range detection (various formats)
-          const dateMatch = row.match(/(\d{1,2}[\s\-\/]\w+[\s\-\/]\d{4}\s*[-–]\s*\d{1,2}[\s\-\/]\w+[\s\-\/]\d{4})/i);
+          // Remove quotes and detect date range
+          const cleanRow = row.replace(/['"]/g, '');
+          
+          // Match various date formats:
+          // "October 1, 2025 - December 31, 2025"
+          // "1. ledna 2025 - 31. ledna 2026"
+          // "1/10/2025 - 31/12/2025"
+          const dateMatch = cleanRow.match(/([A-Za-zÁ-ž]+\s+\d{1,2},?\s+\d{4}\s*[-–]\s*[A-Za-zÁ-ž]+\s+\d{1,2},?\s+\d{4})|(\d{1,2}\.?\s*[A-Za-zÁ-ž]+\s+\d{4}\s*[-–]\s*\d{1,2}\.?\s*[A-Za-zÁ-ž]+\s+\d{4})|(\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4}\s*[-–]\s*\d{1,2}[\/\-]\d{1,2}[\/\-]\d{4})/i);
           if (dateMatch) {
-            dateRange = dateMatch[1];
+            dateRange = dateMatch[0].trim();
+            break; // Stop after first match
           }
         }
 
