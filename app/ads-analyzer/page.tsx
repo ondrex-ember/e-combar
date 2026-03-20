@@ -22,27 +22,76 @@ interface CampaignData extends AggregatedMetrics {
   name: string;
 }
 
+interface AssetPerformance {
+  text: string;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  cpa: number;
+  cost: number;
+}
+
+interface ReportMetadata {
+  dateRange: string;
+  currency: string;
+  totalRows: number;
+}
+
 export default function AdsAnalyzerPage() {
   const [campaigns, setCampaigns] = useState<CampaignData[]>([])
   const [toneData, setToneData] = useState<Record<string, AggregatedMetrics>>({})
+  const [brandData, setBrandData] = useState<Record<string, AggregatedMetrics>>({})
+  const [topHeadlines, setTopHeadlines] = useState<AssetPerformance[]>([])
+  const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
+  const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
 
-  // --- 1. SÉMANTICKÉ SLOVNÍKY PRO TONE OF VOICE ---
-  // Rozpozná česká i anglická klíčová slova
-  const rxFactual = /\d+|(xxl|cm|mm|ml|kg|%|kč|czk|eur|usd|sleva|discount|zdarma|free|stran|pages|kus|pieces|formát|format|rozměr|size|kvalit|quality|garanc|guarantee|certifik|certificat|rychl|fast|doručen|delivery|levn|cheap|cena|price)/gi;
-  const rxEmotional = /(radost|joy|vzpomín|memor|zážit|experienc|lásk|love|dárek|gift|rodin|family|úsměv|smile|potěš|chvíl|moment|krásn|beautiful|srdc|heart|překvap|surpris|slz|tear|štěst|happ|emoc|emotion|úžas|amazing|miluj|daruj)/gi;
+  // === MULTI-LANGUAGE SEMANTIC DICTIONARIES ===
+  
+  // Factual patterns (numbers, specs, technical terms)
+  const rxFactual = /\d+|(xxl|xl|cm|mm|ml|kg|lb|oz|%|€|£|czk|eur|usd|pln|huf|ron|sek|nok|dkk|sleva|discount|rabatt|descuento|sconto|reducere|zniżka|kedvezmény|sale|zdarma|free|gratis|gratuito|gratuit|stran|strana|pages|seiten|páginas|pagine|kus|ks|pieces|pezzi|formato|format|rozměr|rozměry|wymiary|size|größe|taille|tamaño|dimensioni|kvalit|quality|qualität|qualité|calidad|qualità|jakość|minőség|garanc|guarantee|garantie|garantía|garanzia|gwarancja|certifik|certificat|certificate|zertifikat|rychl|fast|schnell|rapide|rápido|veloce|szybki|gyors|dodání|doručen|delivery|lieferung|livraison|entrega|consegna|dostawa|szállítás|levn|cheap|günstig|bon marché|barato|economico|tani|olcsó|cena|price|preis|prix|precio|prezzo|cena|ár)/gi;
+
+  // Emotional patterns (feelings, relationships, memories)
+  const emotionalPatterns = {
+    cs: /(radost|vzpomín|zážit|lásk|dárek|rodin|úsměv|potěš|chvíl|krásn|srdc|překvap|slz|štěst|emoc|úžas|miluj|daruj|spolu|blízk|neopakovatel|jedinečn|osobn|originál|skvěl)/gi,
+    en: /(joy|memor|experienc|love|gift|family|smile|moment|beautiful|heart|surpris|tear|happ|emotion|amazing|wonderful|special|unique|personal|original|great|together|beloved)/gi,
+    de: /(freude|erinnerung|erlebnis|liebe|geschenk|familie|lächeln|moment|schön|herz|überraschung|träne|glück|emotion|erstaunlich|wunderbar|besonders|einzigartig|persönlich|original|toll|zusammen)/gi,
+    it: /(gioia|ricord|esperienza|amore|regalo|famiglia|sorriso|momento|bello|cuore|sorpresa|lacrima|felicità|emozione|meraviglioso|speciale|unico|personale|originale|grande|insieme)/gi,
+    es: /(alegría|recuerdo|experiencia|amor|regalo|familia|sonrisa|momento|hermoso|corazón|sorpresa|lágrima|felicidad|emoción|asombroso|maravilloso|especial|único|personal|original|genial|juntos)/gi,
+    ro: /(bucurie|amintire|experiență|iubire|cadou|familie|zâmbet|moment|frumos|inimă|surpriză|lacrimă|fericire|emoție|uimitor|minunat|special|unic|personal|original|grozav|împreună)/gi,
+    pl: /(radość|wspomnienie|przeżycie|miłość|prezent|rodzina|uśmiech|chwila|piękny|serce|niespodzianka|łza|szczęście|emocja|niesamowity|wspaniały|wyjątkowy|unikalny|osobisty|oryginalny|świetny|razem)/gi,
+    sk: /(radosť|spomienka|zážitok|láska|darček|rodina|úsmev|chvíľa|krásny|srdce|prekvapenie|slza|šťastie|emócia|úžasný|obdivuhodný|špeciálny|jedinečný|osobný|originálny|skvelý|spolu)/gi,
+    hu: /(öröm|emlék|élmény|szerelem|ajándék|család|mosoly|pillanat|gyönyörű|szív|meglepetés|könny|boldogság|érzelem|csodálatos|különleges|egyedi|személyes|eredeti|nagyszerű|együtt)/gi,
+    no: /(glede|minne|opplevelse|kjærlighet|gave|familie|smil|øyeblikk|vakker|hjerte|overraskelse|tåre|lykke|følelse|fantastisk|vidunderlig|spesiell|unik|personlig|original|flott|sammen)/gi,
+    sv: /(glädje|minne|upplevelse|kärlek|gåva|familj|leende|ögonblick|vacker|hjärta|överraskning|tår|lycka|känsla|fantastisk|underbar|speciell|unik|personlig|original|härlig|tillsammans)/gi,
+    da: /(glæde|erindring|oplevelse|kærlighed|gave|familie|smil|øjeblik|smuk|hjerte|overraskelse|tåre|lykke|følelse|fantastisk|vidunderlig|speciel|unik|personlig|original|skøn|sammen)/gi
+  };
+
+  // Brand terms for analysis (CEWE specific + generic brand indicators)
+  const brandPatterns = /(cewe|fotokniha|fotolab|fotoobrazy|fotokalendář|fotoplátno|fotopuzzle|fotodárky|brand|značka|marke|marca|marchio|marka|márka)/gi;
 
   const analyzeTone = (text: string): 'Factual' | 'Emotional' | 'Mixed' => {
     const factualScore = (text.match(rxFactual) || []).length;
-    const emotionalScore = (text.match(rxEmotional) || []).length;
+    
+    // Combine all language emotional patterns
+    let emotionalScore = 0;
+    Object.values(emotionalPatterns).forEach(pattern => {
+      emotionalScore += (text.match(pattern) || []).length;
+    });
 
-    // Pokud je skóre stejné nebo nulové
     if (factualScore === emotionalScore) return 'Mixed';
     return factualScore > emotionalScore ? 'Factual' : 'Emotional';
   }
 
-  // --- 2. BEZPEČNÝ CSV PARSER ---
+  const analyzeBrand = (text: string): 'Brand' | 'Non-Brand' => {
+    const brandScore = (text.match(brandPatterns) || []).length;
+    return brandScore > 0 ? 'Brand' : 'Non-Brand';
+  }
+
+  // === CSV PARSER ===
   const parseCSVLine = (text: string) => {
     let ret = [];
     let inQuote = false;
@@ -64,16 +113,15 @@ export default function AdsAnalyzerPage() {
     return ret;
   }
 
-  // Opravený parser čísel (řeší 3,436 i 15.28% správně)
   const parseNum = (val: string) => {
-    if (!val || val === '--') return 0;
+    if (!val || val === '--' || val === ' --') return 0;
     let clean = val.replace(/["'% \xA0]/g, '');
     
-    // Pokud končí na čárku a dvě čísla (EU formát: 1234,50)
+    // EU format check (1234,50)
     if (/,(\d{1,2})$/.test(clean) && !clean.includes('.')) {
       clean = clean.replace(/\./g, '').replace(',', '.');
     } else {
-      // US formát (1,234.50) - čárky jsou tisíce, můžeme je smazat
+      // US format (1,234.50)
       clean = clean.replace(/,/g, '');
     }
     
@@ -81,12 +129,12 @@ export default function AdsAnalyzerPage() {
     return isNaN(num) ? 0 : num;
   }
 
-  // --- 3. HLAVNÍ LOGIKA IMPORTU ---
+  // === MAIN UPLOAD LOGIC ===
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (!file) return
 
-    setStatus('Parsing and analyzing Tone of Voice...');
+    setStatus('Parsing and analyzing...');
     setError('');
 
     const reader = new FileReader()
@@ -96,14 +144,35 @@ export default function AdsAnalyzerPage() {
 
       try {
         const rows = text.split('\n').filter(r => r.trim() !== '')
+        
+        // Extract date range and detect currency from first rows
+        let dateRange = '';
+        let currency = 'CZK';
+        
+        for (let i = 0; i < Math.min(5, rows.length); i++) {
+          const row = rows[i];
+          // Date range detection (various formats)
+          const dateMatch = row.match(/(\d{1,2}[\s\-\/]\w+[\s\-\/]\d{4}\s*[-–]\s*\d{1,2}[\s\-\/]\w+[\s\-\/]\d{4})/i);
+          if (dateMatch) {
+            dateRange = dateMatch[1];
+          }
+        }
+
         let headerIndex = -1;
         let headers: string[] = [];
         
+        // Find header row
         for (let i = 0; i < Math.min(15, rows.length); i++) {
           const cols = parseCSVLine(rows[i]).map(c => c.toLowerCase());
           if (cols.includes('campaign') && (cols.includes('impressions') || cols.includes('impr.'))) {
             headerIndex = i;
             headers = cols;
+            
+            // Detect currency from header row area
+            const currencyMatch = rows[i].match(/\b(czk|eur|usd|gbp|pln|huf|ron|sek|nok|dkk)\b/i);
+            if (currencyMatch) {
+              currency = currencyMatch[1].toUpperCase();
+            }
             break;
           }
         }
@@ -116,12 +185,20 @@ export default function AdsAnalyzerPage() {
           clicks: headers.indexOf('clicks'),
           cost: headers.indexOf('cost'),
           conv: headers.indexOf('conversions'),
-          roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost')
+          roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost'),
+          ctr: headers.indexOf('ctr'),
+          convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate'),
+          cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc')
         }
 
-        // Najdeme všechny sloupce, kde se schovává text reklam (Headlines, Descriptions)
-        const textCols = headers.reduce((acc, h, idx) => {
-          if (h.includes('headline') || h.includes('description')) acc.push(idx);
+        // Find all text columns (Headlines, Descriptions)
+        const headlineCols = headers.reduce((acc, h, idx) => {
+          if (h.includes('headline') && !h.includes('position')) acc.push(idx);
+          return acc;
+        }, [] as number[]);
+
+        const descriptionCols = headers.reduce((acc, h, idx) => {
+          if (h.includes('description') && !h.includes('position')) acc.push(idx);
           return acc;
         }, [] as number[]);
 
@@ -135,6 +212,15 @@ export default function AdsAnalyzerPage() {
           Emotional: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
           Mixed: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
         };
+
+        const brandAgg: Record<string, AggregatedMetrics> = {
+          Brand: { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 },
+          'Non-Brand': { impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 }
+        };
+
+        // Asset tracking
+        const headlineMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
+        const descriptionMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
 
         let processedRows = 0;
 
@@ -152,11 +238,42 @@ export default function AdsAnalyzerPage() {
           let roasMultiplier = colMap.roas !== -1 ? parseNum(cols[colMap.roas]) : 0;
           let rev = cost * roasMultiplier;
 
-          // -- A/B TEST: Analýza textu reklamy --
-          let adText = textCols.map(idx => cols[idx] || '').join(' ');
-          const tone = analyzeTone(adText);
+          // Skip rows with no activity
+          if (clicks === 0) continue;
 
-          // Přičtení do Tone statistik
+          // Collect headline texts
+          const headlines = headlineCols.map(idx => cols[idx] || '').filter(h => h && h !== '--' && h.trim() !== '');
+          const descriptions = descriptionCols.map(idx => cols[idx] || '').filter(d => d && d !== '--' && d.trim() !== '');
+
+          // Track assets
+          headlines.forEach(headline => {
+            if (!headlineMap.has(headline)) {
+              headlineMap.set(headline, { clicks: 0, impr: 0, cost: 0, conv: 0 });
+            }
+            const h = headlineMap.get(headline)!;
+            h.clicks += clicks;
+            h.impr += impr;
+            h.cost += cost;
+            h.conv += conv;
+          });
+
+          descriptions.forEach(description => {
+            if (!descriptionMap.has(description)) {
+              descriptionMap.set(description, { clicks: 0, impr: 0, cost: 0, conv: 0 });
+            }
+            const d = descriptionMap.get(description)!;
+            d.clicks += clicks;
+            d.impr += impr;
+            d.cost += cost;
+            d.conv += conv;
+          });
+
+          // Analyze tone
+          let adText = [...headlines, ...descriptions].join(' ');
+          const tone = analyzeTone(adText);
+          const brand = analyzeBrand(adText);
+
+          // Aggregate by tone
           toneAgg[tone].impr += impr;
           toneAgg[tone].clicks += clicks;
           toneAgg[tone].cost += cost;
@@ -164,7 +281,15 @@ export default function AdsAnalyzerPage() {
           toneAgg[tone].rev += rev;
           toneAgg[tone].adCount += 1;
 
-          // Přičtení do Kampaňových statistik
+          // Aggregate by brand
+          brandAgg[brand].impr += impr;
+          brandAgg[brand].clicks += clicks;
+          brandAgg[brand].cost += cost;
+          brandAgg[brand].conv += conv;
+          brandAgg[brand].rev += rev;
+          brandAgg[brand].adCount += 1;
+
+          // Aggregate by campaign
           if (!campMap.has(campName)) {
             campMap.set(campName, { name: campName, impr: 0, clicks: 0, cost: 0, conv: 0, rev: 0, adCount: 0 });
           }
@@ -174,8 +299,47 @@ export default function AdsAnalyzerPage() {
           processedRows++;
         }
 
+        // Process top assets
+        const headlinePerf: AssetPerformance[] = Array.from(headlineMap.entries())
+          .filter(([_, data]) => data.clicks >= 50) // Min threshold
+          .map(([text, data]) => ({
+            text,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            cpa: data.conv > 0 ? data.cost / data.conv : 0,
+            cost: data.cost
+          }))
+          .sort((a, b) => b.convRate - a.convRate)
+          .slice(0, 10);
+
+        const descriptionPerf: AssetPerformance[] = Array.from(descriptionMap.entries())
+          .filter(([_, data]) => data.clicks >= 50)
+          .map(([text, data]) => ({
+            text,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            cpa: data.conv > 0 ? data.cost / data.conv : 0,
+            cost: data.cost
+          }))
+          .sort((a, b) => b.convRate - a.convRate)
+          .slice(0, 10);
+
         setCampaigns(Array.from(campMap.values()));
         setToneData(toneAgg);
+        setBrandData(brandAgg);
+        setTopHeadlines(headlinePerf);
+        setTopDescriptions(descriptionPerf);
+        setMetadata({
+          dateRange: dateRange || 'Date range not detected',
+          currency: currency,
+          totalRows: processedRows
+        });
         setStatus(`Successfully analyzed ${processedRows} ads.`);
       } catch (err: any) {
         setError(err.message);
@@ -185,7 +349,7 @@ export default function AdsAnalyzerPage() {
     reader.readAsText(file)
   }
 
-  // --- 4. VÝPOČTY A FORMÁTOVÁNÍ ---
+  // === CALCULATIONS ===
   const calcMetrics = (d: AggregatedMetrics): CalculatedMetrics => ({
     ctr: d.impr > 0 ? (d.clicks / d.impr) * 100 : 0,
     cpc: d.clicks > 0 ? (d.cost / d.clicks) : 0,
@@ -194,53 +358,105 @@ export default function AdsAnalyzerPage() {
     roas: d.cost > 0 ? (d.rev / d.cost) : 0
   })
 
+  const getCurrencySymbol = (currency: string) => {
+    const symbols: Record<string, string> = {
+      'CZK': 'Kč',
+      'EUR': '€',
+      'USD': '$',
+      'GBP': '£',
+      'PLN': 'zł',
+      'HUF': 'Ft',
+      'RON': 'lei',
+      'SEK': 'kr',
+      'NOK': 'kr',
+      'DKK': 'kr'
+    };
+    return symbols[currency] || currency;
+  }
+
   const formatVal = (val: number, type: 'pct' | 'curr' | 'num' | 'roas') => {
     if (type === 'roas') return val.toFixed(2) + 'x';
     if (type === 'pct') return val.toFixed(2) + '%';
-    if (type === 'curr') return '$' + val.toFixed(2);
+    if (type === 'curr') return getCurrencySymbol(metadata?.currency || 'CZK') + ' ' + val.toFixed(2);
     return val.toLocaleString('en-US', { maximumFractionDigits: 0 });
   }
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-200 p-8 font-sans">
-      <div className="max-w-6xl mx-auto">
+      <div className="max-w-7xl mx-auto">
         
         {/* HEADER */}
         <div className="mb-10">
-          <h1 className="text-3xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 to-indigo-400 mb-2">
-            Tone of Voice Analyzer
+          <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-emerald-400 via-blue-400 to-indigo-400 mb-3">
+            Advanced Ad Copy Analyzer
           </h1>
-          <p className="text-slate-400">Upload Ad-level export. AI will classify copy into <strong className="text-blue-400">Factual</strong> vs <strong className="text-rose-400">Emotional</strong> and evaluate performance.</p>
+          <p className="text-slate-400 text-lg">Upload your ad-level export. AI will classify copy by <strong className="text-blue-400">Tone</strong>, <strong className="text-purple-400">Brand Presence</strong>, and identify <strong className="text-emerald-400">top-performing assets</strong>.</p>
         </div>
 
-        {/* UPLOAD SEKCE */}
+        {/* UPLOAD SECTION */}
         <div className="bg-slate-900 border border-slate-800 p-6 rounded-2xl mb-8 shadow-xl">
-          <label className="flex flex-col items-center justify-center w-full h-24 border-2 border-slate-700 border-dashed rounded-xl cursor-pointer hover:bg-slate-800 transition-colors group">
+          <label className="flex flex-col items-center justify-center w-full h-28 border-2 border-slate-700 border-dashed rounded-xl cursor-pointer hover:bg-slate-800 transition-colors group">
             <div className="flex flex-col items-center justify-center">
+              <svg className="w-10 h-10 mb-2 text-slate-600 group-hover:text-emerald-400 transition-colors" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M7 16a4 4 0 01-.88-7.903A5 5 0 1115.9 6L16 6a5 5 0 011 9.9M15 13l-3-3m0 0l-3 3m3-3v12" />
+              </svg>
               <p className="text-sm text-slate-400"><span className="font-bold text-emerald-400">Click to upload</span> Ad Report CSV</p>
             </div>
             <input type="file" accept=".csv" className="hidden" onChange={handleFileUpload} />
           </label>
-          {status && !error && <div className="mt-4 text-emerald-400 text-sm font-bold text-center">{status}</div>}
-          {error && <div className="mt-4 p-4 bg-red-950/50 border border-red-800 text-red-400 rounded-lg text-sm font-bold text-center">🚨 {error}</div>}
+          {status && !error && (
+            <div className="mt-4 text-emerald-400 text-sm font-bold text-center flex items-center justify-center gap-2">
+              <svg className="animate-spin h-4 w-4" xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24">
+                <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"></circle>
+                <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z"></path>
+              </svg>
+              {status}
+            </div>
+          )}
+          {error && (
+            <div className="mt-4 p-4 bg-red-950/50 border border-red-800 text-red-400 rounded-lg text-sm font-bold text-center">
+              🚨 {error}
+            </div>
+          )}
         </div>
 
-        {/* VÝSLEDKY */}
-        {Object.keys(toneData).length > 0 && (
+        {/* RESULTS */}
+        {Object.keys(toneData).length > 0 && metadata && (
           <div className="animate-in fade-in duration-500 space-y-8">
             
-            {/* A/B TEST DASHBOARD */}
+            {/* METADATA BAR */}
+            <div className="bg-slate-900/50 border border-slate-800 rounded-xl p-4 flex items-center justify-between">
+              <div className="flex items-center gap-6">
+                <div>
+                  <p className="text-xs text-slate-500 uppercase font-bold">Report Period</p>
+                  <p className="text-sm text-white font-bold">{metadata.dateRange}</p>
+                </div>
+                <div className="h-8 w-px bg-slate-700"></div>
+                <div>
+                  <p className="text-xs text-slate-500 uppercase font-bold">Currency</p>
+                  <p className="text-sm text-white font-bold">{metadata.currency}</p>
+                </div>
+                <div className="h-8 w-px bg-slate-700"></div>
+                <div>
+                  <p className="text-xs text-slate-500 uppercase font-bold">Ads Analyzed</p>
+                  <p className="text-sm text-white font-bold">{metadata.totalRows.toLocaleString()}</p>
+                </div>
+              </div>
+            </div>
+
+            {/* TONE ANALYSIS */}
             <div>
-              <h2 className="text-xl font-bold text-white mb-4">A/B Test: Copywriting Tone</h2>
+              <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
+                <span className="w-1 h-8 bg-gradient-to-b from-blue-500 to-rose-500 rounded-full"></span>
+                Copywriting Tone Analysis
+              </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 
-                {/* FACTUAL CARD */}
                 {['Factual', 'Emotional'].map(tone => {
                   const data = toneData[tone];
                   const m = calcMetrics(data);
                   const isFact = tone === 'Factual';
                   
-                  // Simple comparison logic
                   const otherTone = isFact ? 'Emotional' : 'Factual';
                   const mOther = calcMetrics(toneData[otherTone]);
 
@@ -292,8 +508,151 @@ export default function AdsAnalyzerPage() {
               </div>
             </div>
 
-            {/* CAMPAIGN LIST (Spodek) */}
-            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl mt-8">
+            {/* BRAND ANALYSIS */}
+            <div>
+              <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
+                <span className="w-1 h-8 bg-gradient-to-b from-purple-500 to-pink-500 rounded-full"></span>
+                Brand Presence Analysis
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+                
+                {['Brand', 'Non-Brand'].map(brand => {
+                  const data = brandData[brand];
+                  const m = calcMetrics(data);
+                  const isBrand = brand === 'Brand';
+                  
+                  const otherBrand = isBrand ? 'Non-Brand' : 'Brand';
+                  const mOther = calcMetrics(brandData[otherBrand]);
+
+                  return (
+                    <div key={brand} className={`relative p-6 rounded-2xl border-2 ${isBrand ? 'bg-purple-950/20 border-purple-900/50' : 'bg-slate-900/20 border-slate-800'}`}>
+                      <div className="flex justify-between items-center mb-6 border-b border-slate-800 pb-4">
+                        <div>
+                          <h3 className={`text-2xl font-black ${isBrand ? 'text-purple-400' : 'text-slate-400'}`}>
+                            {brand}
+                          </h3>
+                          <p className="text-xs text-slate-500 mt-1">Based on {data.adCount} ads</p>
+                        </div>
+                        <div className="text-right">
+                          <p className="text-xs text-slate-500">Total Spend</p>
+                          <p className="text-lg font-bold text-white">{formatVal(data.cost, 'curr')}</p>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-6">
+                        <div>
+                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CTR</p>
+                          <p className="text-2xl font-black text-white flex items-center gap-2">
+                            {formatVal(m.ctr, 'pct')}
+                            {m.ctr > mOther.ctr && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">Conv. Rate</p>
+                          <p className="text-2xl font-black text-white flex items-center gap-2">
+                            {formatVal(m.convRate, 'pct')}
+                            {m.convRate > mOther.convRate && <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full">Winner</span>}
+                          </p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">CPC</p>
+                          <p className="text-xl font-bold text-slate-300">{formatVal(m.cpc, 'curr')}</p>
+                        </div>
+                        <div>
+                          <p className="text-xs text-slate-400 uppercase font-bold mb-1">ROAS</p>
+                          <p className="text-xl font-bold text-slate-300">{formatVal(m.roas, 'roas')}</p>
+                        </div>
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+
+            {/* TOP PERFORMING ASSETS */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
+              
+              {/* TOP HEADLINES */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800 bg-gradient-to-r from-emerald-950/30 to-slate-900">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">🏆</span> Top Headlines by Conv. Rate
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Best-performing headlines (min. 50 clicks)</p>
+                </div>
+                <div className="p-6 space-y-4 max-h-[600px] overflow-y-auto">
+                  {topHeadlines.map((headline, idx) => (
+                    <div key={idx} className="p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-emerald-900/50 transition-colors">
+                      <div className="flex items-start justify-between mb-2">
+                        <p className="text-sm font-medium text-white flex-1 pr-4">{headline.text}</p>
+                        <span className="text-xs px-2 py-1 bg-emerald-900/50 text-emerald-400 rounded-full font-bold shrink-0">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-3 mt-3 text-xs">
+                        <div>
+                          <p className="text-slate-500">Conv. Rate</p>
+                          <p className="font-bold text-emerald-400">{headline.convRate.toFixed(2)}%</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">CTR</p>
+                          <p className="font-bold text-white">{headline.ctr.toFixed(2)}%</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Conversions</p>
+                          <p className="font-bold text-white">{headline.conversions.toFixed(0)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {topHeadlines.length === 0 && (
+                    <p className="text-slate-500 text-center py-8">No headlines meet the minimum threshold (50 clicks)</p>
+                  )}
+                </div>
+              </div>
+
+              {/* TOP DESCRIPTIONS */}
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800 bg-gradient-to-r from-blue-950/30 to-slate-900">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">📝</span> Top Descriptions by Conv. Rate
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Best-performing descriptions (min. 50 clicks)</p>
+                </div>
+                <div className="p-6 space-y-4 max-h-[600px] overflow-y-auto">
+                  {topDescriptions.map((desc, idx) => (
+                    <div key={idx} className="p-4 bg-slate-800/50 rounded-xl border border-slate-700 hover:border-blue-900/50 transition-colors">
+                      <div className="flex items-start justify-between mb-2">
+                        <p className="text-sm font-medium text-white flex-1 pr-4">{desc.text}</p>
+                        <span className="text-xs px-2 py-1 bg-blue-900/50 text-blue-400 rounded-full font-bold shrink-0">
+                          #{idx + 1}
+                        </span>
+                      </div>
+                      <div className="grid grid-cols-3 gap-3 mt-3 text-xs">
+                        <div>
+                          <p className="text-slate-500">Conv. Rate</p>
+                          <p className="font-bold text-blue-400">{desc.convRate.toFixed(2)}%</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">CTR</p>
+                          <p className="font-bold text-white">{desc.ctr.toFixed(2)}%</p>
+                        </div>
+                        <div>
+                          <p className="text-slate-500">Conversions</p>
+                          <p className="font-bold text-white">{desc.conversions.toFixed(0)}</p>
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                  {topDescriptions.length === 0 && (
+                    <p className="text-slate-500 text-center py-8">No descriptions meet the minimum threshold (50 clicks)</p>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* CAMPAIGN LIST */}
+            <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
               <div className="p-6 border-b border-slate-800">
                 <h2 className="text-xl font-bold text-white">Campaign Overview</h2>
                 <p className="text-sm text-slate-400 mt-1">Aggregated metrics per campaign</p>
@@ -313,7 +672,7 @@ export default function AdsAnalyzerPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-800/50">
                     {campaigns
-                      .sort((a, b) => b.cost - a.cost) // Seřazeno dle útraty
+                      .sort((a, b) => b.cost - a.cost)
                       .map((camp, idx) => {
                         const m = calcMetrics(camp);
                         return (
