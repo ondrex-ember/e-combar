@@ -33,6 +33,28 @@ interface AssetPerformance {
   cost: number;
 }
 
+interface PositionPerformance {
+  position: number;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
+interface LengthBucket {
+  range: string;
+  minLength: number;
+  maxLength: number;
+  clicks: number;
+  impr: number;
+  ctr: number;
+  convRate: number;
+  conversions: number;
+  adCount: number;
+}
+
 interface ReportMetadata {
   dateRange: string;
   currency: string;
@@ -51,6 +73,8 @@ export default function AdsAnalyzerPage() {
   const [brandByType, setBrandByType] = useState<Record<string, Record<string, AggregatedMetrics>>>({})
   const [topHeadlines, setTopHeadlines] = useState<AssetPerformance[]>([])
   const [topDescriptions, setTopDescriptions] = useState<AssetPerformance[]>([])
+  const [headlinePositions, setHeadlinePositions] = useState<PositionPerformance[]>([])
+  const [headlineLengths, setHeadlineLengths] = useState<LengthBucket[]>([])
   const [metadata, setMetadata] = useState<ReportMetadata | null>(null)
   const [error, setError] = useState<string>('')
   const [status, setStatus] = useState<string>('')
@@ -299,6 +323,11 @@ export default function AdsAnalyzerPage() {
           return acc;
         }, [] as number[]);
 
+        const headlinePositionCols = headers.reduce((acc, h, idx) => {
+          if (h.includes('headline') && h.includes('position')) acc.push(idx);
+          return acc;
+        }, [] as number[]);
+
         const descriptionCols = headers.reduce((acc, h, idx) => {
           if (h.includes('description') && !h.includes('position')) acc.push(idx);
           return acc;
@@ -367,6 +396,12 @@ export default function AdsAnalyzerPage() {
         // Asset tracking
         const headlineMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
         const descriptionMap = new Map<string, { clicks: number, impr: number, cost: number, conv: number }>();
+        
+        // Position tracking
+        const positionMap = new Map<number, { clicks: number, impr: number, conv: number, adCount: number }>();
+        
+        // Length tracking
+        const lengthMap = new Map<string, { clicks: number, impr: number, conv: number, adCount: number }>();
 
         let processedRows = 0;
 
@@ -421,6 +456,50 @@ export default function AdsAnalyzerPage() {
             d.impr += impr;
             d.cost += cost;
             d.conv += conv;
+          });
+
+          // Track headline positions
+          for (let i = 0; i < headlineCols.length; i++) {
+            const headline = cols[headlineCols[i]];
+            const positionCol = headlinePositionCols[i];
+            
+            if (headline && headline !== '--' && headline.trim() !== '' && positionCol !== undefined) {
+              const positionValue = cols[positionCol];
+              const position = parseNum(positionValue);
+              
+              if (position > 0 && position <= 15) {
+                if (!positionMap.has(position)) {
+                  positionMap.set(position, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+                }
+                const p = positionMap.get(position)!;
+                p.clicks += clicks;
+                p.impr += impr;
+                p.conv += conv;
+                p.adCount += 1;
+              }
+            }
+          }
+
+          // Track headline lengths
+          headlines.forEach(headline => {
+            const length = headline.length;
+            let bucket = '';
+            
+            if (length <= 20) bucket = '0-20';
+            else if (length <= 30) bucket = '21-30';
+            else if (length <= 40) bucket = '31-40';
+            else if (length <= 50) bucket = '41-50';
+            else if (length <= 60) bucket = '51-60';
+            else bucket = '61+';
+            
+            if (!lengthMap.has(bucket)) {
+              lengthMap.set(bucket, { clicks: 0, impr: 0, conv: 0, adCount: 0 });
+            }
+            const l = lengthMap.get(bucket)!;
+            l.clicks += clicks;
+            l.impr += impr;
+            l.conv += conv;
+            l.adCount += 1;
           });
 
           // Analyze tone
@@ -488,11 +567,47 @@ export default function AdsAnalyzerPage() {
           .sort((a, b) => b.convRate - a.convRate)
           .slice(0, 10);
 
+        // Process position performance
+        const positionPerf: PositionPerformance[] = Array.from(positionMap.entries())
+          .map(([position, data]) => ({
+            position,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          }))
+          .sort((a, b) => a.position - b.position);
+
+        // Process length buckets
+        const lengthBuckets: LengthBucket[] = [
+          { range: '0-20', minLength: 0, maxLength: 20 },
+          { range: '21-30', minLength: 21, maxLength: 30 },
+          { range: '31-40', minLength: 31, maxLength: 40 },
+          { range: '41-50', minLength: 41, maxLength: 50 },
+          { range: '51-60', minLength: 51, maxLength: 60 },
+          { range: '61+', minLength: 61, maxLength: 999 }
+        ].map(bucket => {
+          const data = lengthMap.get(bucket.range) || { clicks: 0, impr: 0, conv: 0, adCount: 0 };
+          return {
+            ...bucket,
+            clicks: data.clicks,
+            impr: data.impr,
+            ctr: data.impr > 0 ? (data.clicks / data.impr) * 100 : 0,
+            convRate: data.clicks > 0 ? (data.conv / data.clicks) * 100 : 0,
+            conversions: data.conv,
+            adCount: data.adCount
+          };
+        }).filter(b => b.adCount > 0);
+
         setCampaigns(Array.from(campMap.values()));
         setToneByType(toneByType);
         setBrandByType(brandByType);
         setTopHeadlines(headlinePerf);
         setTopDescriptions(descriptionPerf);
+        setHeadlinePositions(positionPerf);
+        setHeadlineLengths(lengthBuckets);
         setMetadata({
           dateRange: dateRange || 'Date range not detected',
           currency: currency,
@@ -860,6 +975,145 @@ export default function AdsAnalyzerPage() {
                 </div>
               </div>
             </div>
+
+            {/* HEADLINE POSITION ANALYSIS */}
+            {headlinePositions.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">📍</span> Headline Position Performance
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Which headline positions drive best results</p>
+                </div>
+                <div className="p-6">
+                  <div className="grid grid-cols-5 gap-3">
+                    {headlinePositions.slice(0, 15).map((pos) => {
+                      const maxCTR = Math.max(...headlinePositions.map(p => p.ctr));
+                      const maxConvRate = Math.max(...headlinePositions.map(p => p.convRate));
+                      const ctrIntensity = pos.ctr / maxCTR;
+                      const convIntensity = pos.convRate / maxConvRate;
+                      
+                      return (
+                        <div 
+                          key={pos.position} 
+                          className="relative p-4 rounded-xl border-2 transition-all hover:scale-105 cursor-pointer"
+                          style={{
+                            backgroundColor: `rgba(16, 185, 129, ${convIntensity * 0.2})`,
+                            borderColor: `rgba(16, 185, 129, ${convIntensity * 0.6})`
+                          }}
+                        >
+                          <div className="text-center">
+                            <div className="text-xs text-slate-500 font-bold mb-1">Position</div>
+                            <div className="text-3xl font-black text-white mb-3">{pos.position}</div>
+                            <div className="space-y-2 text-xs">
+                              <div>
+                                <div className="text-slate-400">CTR</div>
+                                <div className="font-bold text-emerald-400">{pos.ctr.toFixed(2)}%</div>
+                              </div>
+                              <div>
+                                <div className="text-slate-400">Conv Rate</div>
+                                <div className="font-bold text-white">{pos.convRate.toFixed(2)}%</div>
+                              </div>
+                              <div className="pt-2 border-t border-slate-700">
+                                <div className="text-slate-500">{pos.adCount} ads</div>
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Pin your best-performing headlines to positions with highest conversion rates. 
+                      Positions 1-3 typically get the most visibility.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {/* HEADLINE LENGTH ANALYSIS */}
+            {headlineLengths.length > 0 && (
+              <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
+                <div className="p-6 border-b border-slate-800">
+                  <h2 className="text-xl font-bold text-white flex items-center gap-2">
+                    <span className="text-2xl">📏</span> Headline Length vs Performance
+                  </h2>
+                  <p className="text-sm text-slate-400 mt-1">Optimal character count for your headlines</p>
+                </div>
+                <div className="p-6">
+                  <div className="space-y-4">
+                    {headlineLengths.map((bucket, idx) => {
+                      const maxCTR = Math.max(...headlineLengths.map(b => b.ctr));
+                      const maxConvRate = Math.max(...headlineLengths.map(b => b.convRate));
+                      const isBest = bucket.convRate === maxConvRate;
+                      
+                      return (
+                        <div 
+                          key={bucket.range} 
+                          className={`p-5 rounded-xl border-2 transition-all ${
+                            isBest 
+                              ? 'bg-emerald-950/30 border-emerald-900/50' 
+                              : 'bg-slate-800/30 border-slate-700'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between">
+                            <div className="flex items-center gap-4">
+                              <div className="text-center min-w-[100px]">
+                                <div className="text-xs text-slate-500 mb-1">Characters</div>
+                                <div className="text-2xl font-black text-white">{bucket.range}</div>
+                                <div className="text-xs text-slate-500 mt-1">{bucket.adCount} headlines</div>
+                              </div>
+                              
+                              <div className="h-12 w-px bg-slate-700"></div>
+                              
+                              <div className="grid grid-cols-3 gap-6">
+                                <div>
+                                  <div className="text-xs text-slate-400 mb-1">CTR</div>
+                                  <div className="text-lg font-bold text-white">{bucket.ctr.toFixed(2)}%</div>
+                                  <div 
+                                    className="mt-1 h-1 rounded-full bg-blue-500/30"
+                                    style={{ width: `${(bucket.ctr / maxCTR) * 100}%` }}
+                                  ></div>
+                                </div>
+                                <div>
+                                  <div className="text-xs text-slate-400 mb-1">Conv Rate</div>
+                                  <div className="text-lg font-bold text-emerald-400">{bucket.convRate.toFixed(2)}%</div>
+                                  <div 
+                                    className="mt-1 h-1 rounded-full bg-emerald-500/30"
+                                    style={{ width: `${(bucket.convRate / maxConvRate) * 100}%` }}
+                                  ></div>
+                                </div>
+                                <div>
+                                  <div className="text-xs text-slate-400 mb-1">Conversions</div>
+                                  <div className="text-lg font-bold text-white">{bucket.conversions.toFixed(0)}</div>
+                                </div>
+                              </div>
+                            </div>
+                            
+                            {isBest && (
+                              <div className="ml-4">
+                                <span className="px-3 py-1 bg-emerald-900/50 text-emerald-400 rounded-full text-xs font-bold">
+                                  🎯 Best Performer
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  
+                  <div className="mt-6 p-4 bg-slate-800/50 rounded-xl">
+                    <p className="text-sm text-slate-400">
+                      💡 <strong className="text-white">Tip:</strong> Google allows up to 30 characters per headline. 
+                      Find your sweet spot - too short may lack detail, too long may get truncated.
+                    </p>
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* CAMPAIGN LIST */}
             <div className="bg-slate-900 border border-slate-800 rounded-2xl overflow-hidden shadow-xl">
