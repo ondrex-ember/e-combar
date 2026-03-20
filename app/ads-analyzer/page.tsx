@@ -251,12 +251,22 @@ export default function AdsAnalyzerPage() {
   }
 
   // Improved category analysis using custom categories
-  const analyzeCategoryMatch = (headlines: string[]): string => {
+  const analyzeCategoryMatch = (headlines: string[], detectedBrandsLocal: string[] = []): string => {
     // Get all active categories (those with name and keywords)
     const activeCategories = customCategories.filter(c => c.name && c.keywords.length > 0);
     
+    // Use local detected brands (passed from parsing loop) or state (for re-renders)
+    const effectiveBrands = detectedBrandsLocal.length > 0 ? detectedBrandsLocal : detectedBrands;
+    
+    // If no categories defined, use detected brands as fallback "Brand" category
+    if (activeCategories.length === 0 && effectiveBrands.length > 0) {
+      const headlineText = headlines.join(' ').toLowerCase();
+      const hasBrand = effectiveBrands.some(kw => headlineText.includes(kw.toLowerCase()));
+      return hasBrand ? 'Brand' : 'Non-Brand';
+    }
+    
+    // If no categories and no detected brands, return Uncategorized
     if (activeCategories.length === 0) {
-      // No categories defined - return 'Uncategorized'
       return 'Uncategorized';
     }
     
@@ -268,8 +278,8 @@ export default function AdsAnalyzerPage() {
       let keywords = category.keywords;
       
       // If combined mode and this is first category, merge with detected brands
-      if (categoryDetectionMode === 'combined' && category.id === '1' && detectedBrands.length > 0) {
-        keywords = [...keywords, ...detectedBrands];
+      if (categoryDetectionMode === 'combined' && category.id === '1' && effectiveBrands.length > 0) {
+        keywords = [...keywords, ...effectiveBrands];
       }
       
       // Check if any keyword matches
@@ -585,6 +595,7 @@ export default function AdsAnalyzerPage() {
         // Auto-detect brand keywords from URLs (if user hasn't provided any categories)
         const detectedBrandSet = new Set<string>();
         const hasActiveCategories = customCategories.some(c => c.name && c.keywords.length > 0);
+        let detected: string[] = []; // Local detected brands array for immediate use
         
         if (!hasActiveCategories && colMap.finalUrl !== -1) {
           // Sample first 50 rows to detect brands from URLs
@@ -600,9 +611,10 @@ export default function AdsAnalyzerPage() {
           }
           
           // Set detected brands (max 5 unique)
-          const detected = Array.from(detectedBrandSet).slice(0, 5);
+          detected = Array.from(detectedBrandSet).slice(0, 5);
           if (detected.length > 0) {
-            setDetectedBrands(detected);
+            console.log('Auto-detected brands from URLs:', detected);
+            setDetectedBrands(detected); // Also update state for UI
           }
         }
 
@@ -661,7 +673,17 @@ export default function AdsAnalyzerPage() {
         const activeCategoryNames = customCategories
           .filter(c => c.name && c.keywords.length > 0)
           .map(c => c.name);
-        activeCategoryNames.push('Uncategorized'); // Always include uncategorized
+        
+        // If no custom categories but we have detected brands, use Brand/Non-Brand
+        if (activeCategoryNames.length === 0 && detected.length > 0) {
+          activeCategoryNames.push('Brand', 'Non-Brand');
+        } else if (activeCategoryNames.length === 0) {
+          // No categories and no detected brands - use Uncategorized
+          activeCategoryNames.push('Uncategorized');
+        } else {
+          // Has custom categories - also include Uncategorized for unmatched
+          activeCategoryNames.push('Uncategorized');
+        }
         
         // Initialize structure
         campaignTypes.forEach(type => {
@@ -899,8 +921,13 @@ export default function AdsAnalyzerPage() {
           // Analyze tone and category
           let adText = [...headlines, ...descriptions].join(' ');
           const tone = analyzeTone(adText);
-          const category = analyzeCategoryMatch(headlines); // Use custom category detection
+          const category = analyzeCategoryMatch(headlines, detected); // Use custom category detection with local detected brands
           const campaignType = getCampaignType(campName);
+          
+          // Debug: Log first few category detections
+          if (processedRows < 3) {
+            console.log(`Row ${processedRows + 1}: Category="${category}", Headlines="${headlines[0]?.substring(0, 30)}...", Detected brands:`, detected);
+          }
 
           // Aggregate by tone per campaign type
           const toneData = toneByType[campaignType][tone];
@@ -1515,8 +1542,8 @@ export default function AdsAnalyzerPage() {
                     
                     if (!hasCategories && detectedBrands.length > 0) {
                       return (
-                        <div className="mt-2 p-2 bg-blue-900/20 border border-blue-800/30 rounded text-xs text-blue-300">
-                          <strong>💡 Auto-detected:</strong> {detectedBrands.join(', ')} from URLs. Define categories above to use them.
+                        <div className="mt-2 p-2 bg-green-900/20 border border-green-800/30 rounded text-xs text-green-300">
+                          <strong>✓ Auto Brand Detection Active:</strong> Using "{detectedBrands.join(', ')}" for Brand/Non-Brand analysis. Define custom categories above for more granular insights.
                         </div>
                       );
                     }
@@ -1656,11 +1683,15 @@ export default function AdsAnalyzerPage() {
               
               if (categoriesWithData.length === 0) return null;
 
+              // Determine if using auto-detected brands or custom categories
+              const isAutoBrand = categoriesWithData.every(c => c.name === 'Brand' || c.name === 'Non-Brand');
+              const sectionTitle = isAutoBrand ? 'Brand Presence' : 'Custom Categories';
+              
               return (
                 <div key={`category-${campaignType}`}>
                   <h2 className="text-2xl font-bold text-white mb-6 flex items-center gap-3">
                     <span className={`w-1 h-8 bg-gradient-to-b ${typeColors[campaignType]} rounded-full`}></span>
-                    Custom Categories: {typeLabels[campaignType]}
+                    {sectionTitle}: {typeLabels[campaignType]}
                   </h2>
                   <div className={`grid grid-cols-1 ${categoriesWithData.length > 2 ? 'md:grid-cols-3' : 'md:grid-cols-2'} gap-6`}>
                     
