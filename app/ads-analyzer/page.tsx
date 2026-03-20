@@ -207,10 +207,35 @@ export default function AdsAnalyzerPage() {
           clicks: headers.indexOf('clicks'),
           cost: headers.indexOf('cost'),
           conv: headers.indexOf('conversions'),
+          convValue: headers.findIndex(h => h === 'conv. value' || h === 'conversion value'),
           roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost'),
           ctr: headers.indexOf('ctr'),
           convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate'),
-          cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc')
+          cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc'),
+          currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency')
+        }
+
+        // Detect currency from currency code column if available
+        if (colMap.currencyCode !== -1) {
+          // Sample first data row to get currency
+          for (let i = headerIndex + 1; i < Math.min(headerIndex + 10, rows.length); i++) {
+            const cols = parseCSVLine(rows[i]);
+            const currencyFromCol = cols[colMap.currencyCode];
+            if (currencyFromCol && currencyFromCol.length === 3) {
+              currency = currencyFromCol.toUpperCase();
+              break;
+            }
+          }
+        }
+
+        // Validate required columns
+        if (colMap.campaign === -1 || colMap.impr === -1 || colMap.cost === -1) {
+          throw new Error("Missing required columns: Campaign, Impressions, or Cost.");
+        }
+
+        // Validate we have either conversions data or at least clicks
+        if (colMap.clicks === -1) {
+          throw new Error("Missing required column: Clicks.");
         }
 
         // Find all text columns (Headlines, Descriptions)
@@ -224,9 +249,20 @@ export default function AdsAnalyzerPage() {
           return acc;
         }, [] as number[]);
 
+        // Validate required columns
         if (colMap.campaign === -1 || colMap.impr === -1 || colMap.cost === -1) {
           throw new Error("Missing required columns: Campaign, Impressions, or Cost.");
         }
+
+        if (colMap.clicks === -1) {
+          throw new Error("Missing Clicks column - required for CTR calculation.");
+        }
+
+        // Check if we can calculate ROAS (need either ROAS column or Conv. value)
+        const canCalculateROAS = colMap.roas !== -1 || colMap.convValue !== -1;
+        
+        // Optional: warn if conversions missing but don't block
+        const hasConversions = colMap.conv !== -1;
 
         const campMap = new Map<string, CampaignData>();
         
@@ -290,8 +326,17 @@ export default function AdsAnalyzerPage() {
           const clicks = parseNum(cols[colMap.clicks]);
           const cost = parseNum(cols[colMap.cost]);
           const conv = colMap.conv !== -1 ? parseNum(cols[colMap.conv]) : 0;
-          let roasMultiplier = colMap.roas !== -1 ? parseNum(cols[colMap.roas]) : 0;
-          let rev = cost * roasMultiplier;
+          
+          // Calculate revenue from either ROAS column or Conv. value
+          let rev = 0;
+          if (colMap.roas !== -1) {
+            // ROAS column exists (format: "3.66x" or just number)
+            let roasMultiplier = parseNum(cols[colMap.roas]);
+            rev = cost * roasMultiplier;
+          } else if (colMap.convValue !== -1) {
+            // Use Conv. value directly as revenue
+            rev = parseNum(cols[colMap.convValue]);
+          }
 
           // Skip rows with no activity
           if (clicks === 0) continue;
