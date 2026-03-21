@@ -1,5 +1,5 @@
 // ============================================
-// FEED PARSER - Enhanced version with debugging
+// FEED PARSER - Enhanced Universal Version (CZ/SK/PL/DE/GLOBAL)
 // ============================================
 
 import { ProductFeedItem, FeedFormat } from './feedTypes';
@@ -35,11 +35,9 @@ export class FeedParser {
    * Detect feed format from file or URL
    */
   private async detectFormat(input: File | string): Promise<FeedFormat> {
-    // URL input
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
         try {
-          // Use API proxy to avoid CORS issues
           const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
           console.log('🌐 Fetching via proxy:', proxyUrl);
           
@@ -60,7 +58,6 @@ export class FeedParser {
       return this.detectFormatFromContent(input, '');
     }
     
-    // File input
     const filename = input.name.toLowerCase();
     console.log('📁 Filename:', filename);
     
@@ -69,7 +66,6 @@ export class FeedParser {
     if (filename.endsWith('.tsv') || filename.endsWith('.txt')) return 'tsv';
     if (filename.endsWith('.json')) return 'json';
     
-    // Fallback: read content
     const text = await input.text();
     return this.detectFormatFromContent(text, filename);
   }
@@ -88,7 +84,6 @@ export class FeedParser {
       return 'json';
     }
     
-    // CSV vs TSV detection
     const firstLine = trimmed.split('\n')[0];
     const commaCount = (firstLine.match(/,/g) || []).length;
     const tabCount = (firstLine.match(/\t/g) || []).length;
@@ -100,7 +95,18 @@ export class FeedParser {
   }
 
   /**
-   * Parse XML feed (Google Shopping RSS format)
+   * Pomocná funkce pro Universal Parser (Hledá přes pole možných aliasů tagů)
+   */
+  private getMultiXMLValue(item: Element, tagNames: string[]): string {
+    for (const tag of tagNames) {
+      const val = this.getXMLValue(item, tag);
+      if (val) return val;
+    }
+    return '';
+  }
+
+  /**
+   * Parse XML feed (Universal: Heureka, Zbozi, Google, Ceneo, Idealo...)
    */
   private async parseXML(input: File | string): Promise<ProductFeedItem[]> {
     let xmlText: string;
@@ -126,42 +132,23 @@ export class FeedParser {
     }
     
     console.log('📊 XML Text length:', xmlText.length, 'characters');
-    console.log('🔍 XML Preview (first 300 chars):', xmlText.substring(0, 300));
     
     const parser = new DOMParser();
     const doc = parser.parseFromString(xmlText, 'text/xml');
     
-    // Check for parsing errors
     const parserError = doc.querySelector('parsererror');
     if (parserError) {
       console.error('❌ XML Parser Error:', parserError.textContent);
       throw new Error('XML parsing error: ' + parserError.textContent);
     }
     
-    // Try multiple selectors for items
-    let items = doc.querySelectorAll('item');
-    console.log('🔍 Found <item> elements:', items.length);
-    
-    if (items.length === 0) {
-      items = doc.querySelectorAll('entry');
-      console.log('🔍 Found <entry> elements:', items.length);
-    }
-    
-    if (items.length === 0) {
-      items = doc.querySelectorAll('product');
-      console.log('🔍 Found <product> elements:', items.length);
-    }
+    // Univerzální detekce kontejneru produktu
+    const items = doc.querySelectorAll('SHOPITEM, item, offer, entry, product');
+    console.log('🔍 Found product containers:', items.length);
     
     if (items.length === 0) {
       console.error('❌ No items found! XML structure:', doc.documentElement?.outerHTML?.substring(0, 500));
-      
-      // Try to find ANY elements with common product attributes
-      const possibleItems = doc.querySelectorAll('[id], [title], [name]');
-      console.log('🔍 Found elements with id/title/name:', possibleItems.length);
-      
-      if (possibleItems.length === 0) {
-        throw new Error('No product items found in XML. Expected <item>, <entry>, or <product> elements.');
-      }
+      throw new Error('Nenalezeny žádné produkty. Očekáváno: <SHOPITEM>, <item>, <offer>, <entry> nebo <product>.');
     }
     
     const products: ProductFeedItem[] = [];
@@ -169,63 +156,40 @@ export class FeedParser {
     
     items.forEach((item, index) => {
       try {
-        // Debug first item
-        if (index === 0) {
-          console.log('🔍 First item structure:', item.outerHTML?.substring(0, 500));
-        }
-        
         const product: ProductFeedItem = {
-          // Try multiple ways to get ID
-          id: this.getXMLValue(item, 'g:id') || 
-              this.getXMLValue(item, 'id') || 
+          // ID
+          id: this.getMultiXMLValue(item, ['g:id', 'ITEM_ID', 'id', 'offerId']) || 
               this.getXMLAttribute(item, 'id') ||
               `product-${index}`,
               
-          // Try multiple ways to get title
-          title: this.getXMLValue(item, 'g:title') || 
-                 this.getXMLValue(item, 'title') ||
-                 this.getXMLValue(item, 'name') ||
-                 '',
-                 
-          description: this.getXMLValue(item, 'g:description') || 
-                      this.getXMLValue(item, 'description') || 
-                      this.getXMLValue(item, 'summary') ||
-                      this.getXMLValue(item, 'content') ||
-                      '',
+          // Názvy a texty (Heureka, Ceneo, Google)
+          title: this.getMultiXMLValue(item, ['g:title', 'PRODUCTNAME', 'name', 'title', 'productname']),
+          description: this.getMultiXMLValue(item, ['g:description', 'DESCRIPTION', 'desc', 'description', 'summary', 'content']),
                       
-          link: this.getXMLValue(item, 'g:link') || 
-                this.getXMLValue(item, 'link') ||
-                this.getXMLAttribute(item.querySelector('link'), 'href') ||
-                '',
+          // Odkazy
+          link: this.getMultiXMLValue(item, ['g:link', 'URL', 'link']) || 
+                this.getXMLAttribute(item.querySelector('link'), 'href'),
                 
-          image_link: this.getXMLValue(item, 'g:image_link') || 
-                      this.getXMLValue(item, 'image_link') ||
-                      this.getXMLValue(item, 'image') ||
-                      this.getXMLValue(item, 'imageUrl') ||
-                      '',
+          image_link: this.getMultiXMLValue(item, ['g:image_link', 'IMGURL', 'image', 'image_url', 'imageUrl']),
                       
-          price: this.getXMLValue(item, 'g:price') || 
-                 this.getXMLValue(item, 'price') ||
-                 '',
-                 
+          // Ceny a dostupnost
+          price: this.getMultiXMLValue(item, ['g:price', 'PRICE_VAT', 'PRICE', 'price']),
           availability: this.normalizeAvailability(
-            this.getXMLValue(item, 'g:availability') || 
-            this.getXMLValue(item, 'availability') ||
-            this.getXMLValue(item, 'stock_status') ||
-            ''
+            this.getMultiXMLValue(item, ['g:availability', 'DELIVERY_DATE', 'availability', 'avail', 'stock_status'])
           ),
           
-          brand: this.getXMLValue(item, 'g:brand') || this.getXMLValue(item, 'brand'),
-          gtin: this.getXMLValue(item, 'g:gtin') || this.getXMLValue(item, 'gtin') || this.getXMLValue(item, 'ean'),
-          mpn: this.getXMLValue(item, 'g:mpn') || this.getXMLValue(item, 'mpn'),
-          product_type: this.getXMLValue(item, 'g:product_type') || this.getXMLValue(item, 'product_type'),
+          // Ostatní atributy
+          brand: this.getMultiXMLValue(item, ['g:brand', 'MANUFACTURER', 'brand', 'producer']),
+          gtin: this.getMultiXMLValue(item, ['g:gtin', 'EAN', 'gtin', 'ean']),
+          mpn: this.getMultiXMLValue(item, ['g:mpn', 'PRODUCTNO', 'mpn']),
+          product_type: this.getMultiXMLValue(item, ['g:product_type', 'CATEGORYTEXT', 'category']),
           google_product_category: this.getXMLValue(item, 'g:google_product_category'),
           condition: this.getXMLValue(item, 'g:condition') as any,
-          color: this.getXMLValue(item, 'g:color') || this.getXMLValue(item, 'color'),
+          color: this.getMultiXMLValue(item, ['g:color', 'PARAM_COLOR', 'color', 'colour']),
           gender: this.getXMLValue(item, 'g:gender') as any,
           material: this.getXMLValue(item, 'g:material'),
-          size: this.getXMLValue(item, 'g:size') || this.getXMLValue(item, 'size'),
-          item_group_id: this.getXMLValue(item, 'g:item_group_id'),
+          size: this.getMultiXMLValue(item, ['g:size', 'PARAM_SIZE', 'size']),
+          item_group_id: this.getMultiXMLValue(item, ['g:item_group_id', 'ITEMGROUP_ID', 'groupId']),
           additional_image_link: this.getXMLValue(item, 'g:additional_image_link'),
           sale_price: this.getXMLValue(item, 'g:sale_price'),
           sale_price_effective_date: this.getXMLValue(item, 'g:sale_price_effective_date'),
@@ -236,7 +200,6 @@ export class FeedParser {
           custom_label_4: this.getXMLValue(item, 'g:custom_label_4'),
         };
         
-        // Debug first product
         if (index === 0) {
           console.log('✅ First product parsed:', {
             id: product.id,
@@ -253,11 +216,6 @@ export class FeedParser {
     });
     
     console.log('✅ Successfully parsed', products.length, 'products from XML');
-    
-    if (products.length === 0) {
-      throw new Error('Parsing completed but no valid products found. Check console for details.');
-    }
-    
     return products;
   }
 
@@ -266,17 +224,13 @@ export class FeedParser {
    */
   private getXMLValue(item: Element, tagName: string): string {
     let element: Element | null = null;
-    
-    // Remove g: prefix for searching
     const plainTag = tagName.replace('g:', '');
     
-    // Method 1: Try getElementsByTagName (works with namespaces)
     const elements = item.getElementsByTagName(plainTag);
     if (elements.length > 0) {
       element = elements[0];
     }
     
-    // Method 2: Try with namespace URI
     if (!element) {
       const nsElements = item.getElementsByTagNameNS('http://base.google.com/ns/1.0', plainTag);
       if (nsElements.length > 0) {
@@ -284,7 +238,6 @@ export class FeedParser {
       }
     }
     
-    // Method 3: Case-insensitive search through all elements
     if (!element) {
       const allElements = item.getElementsByTagName('*');
       for (let i = 0; i < allElements.length; i++) {
@@ -298,7 +251,6 @@ export class FeedParser {
     
     if (!element) return '';
     
-    // Get href for <link> elements
     if (tagName.includes('link')) {
       const href = element.getAttribute('href');
       if (href) return href;
@@ -341,23 +293,12 @@ export class FeedParser {
       csvText = await input.text();
     }
     
-    console.log('📊 CSV Text length:', csvText.length, 'characters');
-    
-    // Simple CSV parser (basic implementation)
     const lines = csvText.split('\n').filter(line => line.trim());
-    if (lines.length === 0) {
-      throw new Error('Empty CSV file');
-    }
+    if (lines.length === 0) throw new Error('Empty CSV file');
     
-    console.log('📋 Total lines:', lines.length);
-    
-    // Parse header
     const headers = this.parseCSVLine(lines[0], delimiter);
-    console.log('📊 Headers found:', headers.length, '→', headers.slice(0, 10).join(', '));
-    
     const products: ProductFeedItem[] = [];
     
-    // Parse rows
     for (let i = 1; i < lines.length; i++) {
       try {
         const values = this.parseCSVLine(lines[i], delimiter);
@@ -395,21 +336,12 @@ export class FeedParser {
           custom_label_4: row.custom_label_4 || row['custom label 4'],
         };
         
-        if (i === 1) {
-          console.log('✅ First CSV product:', {
-            id: product.id,
-            title: product.title?.substring(0, 50),
-            price: product.price
-          });
-        }
-        
         products.push(product);
       } catch (error) {
         console.error(`❌ Error parsing CSV row ${i}:`, error);
       }
     }
     
-    console.log('✅ Successfully parsed', products.length, 'products from CSV/TSV');
     return products;
   }
 
@@ -423,15 +355,11 @@ export class FeedParser {
     
     for (let i = 0; i < line.length; i++) {
       const char = line[i];
-      
-      if (char === '"') {
-        inQuotes = !inQuotes;
-      } else if (char === delimiter && !inQuotes) {
+      if (char === '"') inQuotes = !inQuotes;
+      else if (char === delimiter && !inQuotes) {
         values.push(current);
         current = '';
-      } else {
-        current += char;
-      }
+      } else current += char;
     }
     
     values.push(current);
@@ -446,43 +374,22 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
-        console.log('🌐 Fetching JSON via proxy...');
         const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
         const response = await fetch(proxyUrl);
-        
-        if (!response.ok) {
-          const errorData = await response.json().catch(() => ({}));
-          throw new Error(errorData.error || `HTTP ${response.status}`);
-        }
-        
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
         jsonText = await response.text();
-      } else {
-        jsonText = input;
-      }
-    } else {
-      console.log('📄 Reading JSON file...');
-      jsonText = await input.text();
-    }
-    
-    console.log('📊 JSON Text length:', jsonText.length, 'characters');
+      } else jsonText = input;
+    } else jsonText = await input.text();
     
     const data = JSON.parse(jsonText);
-    
-    // Support different JSON structures
     let items: any[];
-    if (Array.isArray(data)) {
-      items = data;
-    } else if (data.products && Array.isArray(data.products)) {
-      items = data.products;
-    } else if (data.items && Array.isArray(data.items)) {
-      items = data.items;
-    } else {
-      throw new Error('Unsupported JSON structure. Expected array or {products: [...]} or {items: [...]}');
-    }
     
-    console.log('✅ Found', items.length, 'items in JSON');
+    if (Array.isArray(data)) items = data;
+    else if (data.products && Array.isArray(data.products)) items = data.products;
+    else if (data.items && Array.isArray(data.items)) items = data.items;
+    else throw new Error('Unsupported JSON structure. Expected array or {products: [...]} or {items: [...]}');
     
-    const products: ProductFeedItem[] = items.map((item: any, index: number) => ({
+    return items.map((item: any, index: number) => ({
       id: item.id || item.ID || item.product_id || `product-${index}`,
       title: item.title || item.name || item.product_name || '',
       description: item.description || item.desc || '',
@@ -503,36 +410,35 @@ export class FeedParser {
       item_group_id: item.item_group_id,
       additional_image_link: item.additional_image_link,
       sale_price: item.sale_price,
-      custom_label_0: item.custom_label_0,
-      custom_label_1: item.custom_label_1,
-      custom_label_2: item.custom_label_2,
-      custom_label_3: item.custom_label_3,
-      custom_label_4: item.custom_label_4,
     }));
-    
-    console.log('✅ Successfully parsed', products.length, 'products from JSON');
-    return products;
   }
 
   /**
-   * Normalize availability values
+   * Sjednocení různých formátů dostupnosti (včetně Heureka čísel a CZ/PL/DE jazyků)
    */
   private normalizeAvailability(value: string): ProductFeedItem['availability'] {
-    const normalized = value.toLowerCase().trim();
-    
-    if (normalized.includes('in stock') || normalized === 'in_stock' || normalized === 'instock') {
-      return 'in stock';
+    const clean = value.toLowerCase().trim();
+    if (!clean) return '';
+
+    // Heureka / Zboží formáty (Číslo značí dny dodání)
+    if (!isNaN(Number(clean))) {
+      const days = parseInt(clean, 10);
+      if (days === 0) return 'in stock';
+      if (days > 0 && days <= 14) return 'backorder'; 
+      if (days > 14) return 'preorder';
+      if (days < 0) return 'out of stock';
     }
-    if (normalized.includes('out of stock') || normalized === 'out_of_stock' || normalized === 'outofstock') {
-      return 'out of stock';
-    }
-    if (normalized.includes('preorder') || normalized === 'pre-order' || normalized === 'pre_order') {
-      return 'preorder';
-    }
-    if (normalized.includes('backorder') || normalized === 'back-order' || normalized === 'back_order') {
-      return 'backorder';
-    }
-    
-    return '';
+
+    // Anglické formáty (Google)
+    if (clean.includes('in stock') || clean === 'in_stock' || clean === 'instock') return 'in stock';
+    if (clean.includes('out of stock') || clean === 'out_of_stock' || clean === 'outofstock') return 'out of stock';
+    if (clean.includes('preorder') || clean === 'pre-order' || clean === 'pre_order') return 'preorder';
+    if (clean.includes('backorder') || clean === 'back-order' || clean === 'back_order') return 'backorder';
+
+    // České, Polské a Německé lokální stavy
+    if (clean.includes('skladem') || clean.includes('dostępny') || clean.includes('auf lager')) return 'in stock';
+    if (clean.includes('vyprodáno') || clean.includes('niedostępny') || clean.includes('ausverkauft')) return 'out of stock';
+
+    return 'in stock'; // Fallback
   }
 }
