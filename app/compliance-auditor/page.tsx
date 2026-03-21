@@ -3,6 +3,7 @@ import { useState, useEffect } from 'react'
 
 interface BotResults {
   scannedUrl: string;
+  isProtected?: boolean; // Vlajka detekce ochrany
   platform: { 
     isShoptet: boolean; 
     isUsercentrics: boolean; 
@@ -31,11 +32,13 @@ export default function ComplianceAuditorPage() {
     cookiesRejectBtn: false,
     checkoutObligation: false,
     omnibusPricing: false,
+    legalNotice: false, // Přidáno pro případ, že bot je zablokován
+    terms14Days: false  // Přidáno pro případ, že bot je zablokován
   })
 
   // Automatické zaškrtnutí Cookies u známých platforem
   useEffect(() => {
-    if (!botData) return;
+    if (!botData || botData.isProtected) return;
     
     const autoShoptet = botData.platform.isShoptet && botData.cookies.shoptetHasReject;
     const autoUsercentrics = botData.platform.isUsercentrics && botData.cookies.ucHasReject;
@@ -45,12 +48,21 @@ export default function ComplianceAuditorPage() {
     if (autoShoptet || autoUsercentrics || autoUpgates || autoWoo) {
       setManualChecks(prev => ({ ...prev, cookiesRejectBtn: true }));
     }
+    
+    // Auto-fill manuálních tlačítek, pokud bot prošel
+    if (botData.legalNotice.hasVATorID && botData.legalNotice.hasEmail) {
+        setManualChecks(prev => ({ ...prev, legalNotice: true }));
+    }
+    if (botData.terms.has14DayRule) {
+        setManualChecks(prev => ({ ...prev, terms14Days: true }));
+    }
+
   }, [botData])
 
   const handleScan = async () => {
     if (!url) return;
     setIsLoading(true); setError(''); setBotData(null);
-    setManualChecks({ cookiesRejectBtn: false, checkoutObligation: false, omnibusPricing: false });
+    setManualChecks({ cookiesRejectBtn: false, checkoutObligation: false, omnibusPricing: false, legalNotice: false, terms14Days: false });
 
     try {
       const res = await fetch('/api/compliance-scanner', {
@@ -95,12 +107,12 @@ export default function ComplianceAuditorPage() {
     if (manualChecks.omnibusPricing) score += pointsPerPillar;
 
     // Pillar 4
-    if (botData.legalNotice.hasVATorID && botData.legalNotice.hasEmail) score += pointsPerPillar;
-    else if (botData.legalNotice.hasVATorID || botData.legalNotice.hasEmail) score += (pointsPerPillar / 2);
+    if (manualChecks.legalNotice || (botData.legalNotice.hasVATorID && botData.legalNotice.hasEmail)) score += pointsPerPillar;
+    else if (!botData.isProtected && (botData.legalNotice.hasVATorID || botData.legalNotice.hasEmail)) score += (pointsPerPillar / 2);
 
     // Pillar 5
-    if (botData.terms.has14DayRule) score += pointsPerPillar;
-    else if (botData.terms.tcUrlFound) score += (pointsPerPillar / 2); 
+    if (manualChecks.terms14Days || botData.terms.has14DayRule) score += pointsPerPillar;
+    else if (!botData.isProtected && botData.terms.tcUrlFound) score += (pointsPerPillar / 2); 
 
     return Math.round(score);
   }
@@ -115,7 +127,7 @@ export default function ComplianceAuditorPage() {
           <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 to-purple-400 mb-2">
             EU Compliance Auditor
           </h1>
-          <p className="text-slate-400">Automatizovaný audit s chytrou detekcí e-commerce platforem a CMP nástrojů.</p>
+          <p className="text-slate-400">Automatizovaný audit s chytrou detekcí e-commerce platforem a anti-bot ochran.</p>
         </div>
 
         <div className="flex gap-4 mb-10">
@@ -140,10 +152,28 @@ export default function ComplianceAuditorPage() {
         {botData && (
           <div className="animate-in fade-in slide-in-from-bottom-4 duration-700">
             
+            {botData.isProtected && (
+              <div className="mb-8 p-6 bg-orange-950/40 border-2 border-orange-800/50 rounded-2xl shadow-lg">
+                <div className="flex items-center gap-3 mb-2">
+                  <span className="text-3xl">🛡️</span>
+                  <h3 className="text-xl font-bold text-orange-400">Detekována silná Anti-Bot ochrana</h3>
+                </div>
+                <p className="text-slate-300 ml-11">
+                  Server aktivně blokuje automatizované skenování (typicky Cloudflare nebo silný WAF). 
+                  Náš bot nesmí dovnitř, takže je nutné dokončit audit kompletně <strong>manuálně v expertní sekci</strong>.
+                </p>
+              </div>
+            )}
+
             <div className="mb-8 p-8 rounded-2xl border flex items-center justify-between shadow-2xl bg-slate-900 border-slate-800">
               <div>
                 <h2 className="text-2xl font-bold text-white">Celkové Compliance Skóre</h2>
                 <div className="flex flex-wrap gap-2 mt-2">
+                    {botData.isProtected && (
+                      <span className="px-3 py-1 bg-slate-800 text-slate-400 text-xs font-bold rounded border border-slate-700">
+                        ⚠️ Režim manuálního auditu
+                      </span>
+                    )}
                     {botData.platform.isShoptet && (
                       <span className="px-3 py-1 bg-green-900/50 text-green-400 text-xs font-bold rounded border border-green-800">
                         🟢 Platforma: Shoptet
@@ -178,23 +208,31 @@ export default function ComplianceAuditorPage() {
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-8">
               
-              <div className="space-y-6">
+              <div className="space-y-6 opacity-90">
                 <h3 className="text-xl font-bold text-indigo-400 flex items-center gap-2"><span>🤖</span> Zjištění Bota</h3>
                 
-                <div className="p-6 rounded-xl bg-slate-900 border border-slate-800">
+                <div className={`p-6 rounded-xl border ${botData.isProtected ? 'bg-slate-900/50 border-slate-800/50' : 'bg-slate-900 border-slate-800'}`}>
                   <h4 className="font-bold text-white mb-3">Pillar 4: Provozovatel</h4>
-                  <ul className="space-y-2 text-sm">
-                    <li>{botData.legalNotice.hasVATorID ? '✅' : '❌'} IČO / DIČ / VAT</li>
-                    <li>{botData.legalNotice.hasEmail ? '✅' : '❌'} E-mail</li>
-                  </ul>
+                  {botData.isProtected ? (
+                    <p className="text-sm text-slate-500 italic">Ověřte manuálně v sekci vpravo.</p>
+                  ) : (
+                    <ul className="space-y-2 text-sm">
+                      <li>{botData.legalNotice.hasVATorID ? '✅' : '❌'} IČO / DIČ / VAT</li>
+                      <li>{botData.legalNotice.hasEmail ? '✅' : '❌'} E-mail</li>
+                    </ul>
+                  )}
                 </div>
 
-                <div className="p-6 rounded-xl bg-slate-900 border border-slate-800">
+                <div className={`p-6 rounded-xl border ${botData.isProtected ? 'bg-slate-900/50 border-slate-800/50' : 'bg-slate-900 border-slate-800'}`}>
                   <h4 className="font-bold text-white mb-3">Pillar 5: Obchodní podmínky</h4>
-                  <ul className="space-y-2 text-sm">
-                    <li>{botData.terms.tcUrlFound ? '✅' : '⚠️'} Odkaz nalezen</li>
-                    <li>{botData.terms.has14DayRule ? '✅' : '❌'} 14denní lhůta na vrácení</li>
-                  </ul>
+                  {botData.isProtected ? (
+                    <p className="text-sm text-slate-500 italic">Ověřte manuálně v sekci vpravo.</p>
+                  ) : (
+                    <ul className="space-y-2 text-sm">
+                      <li>{botData.terms.tcUrlFound ? '✅' : '⚠️'} Odkaz nalezen</li>
+                      <li>{botData.terms.has14DayRule ? '✅' : '❌'} 14denní lhůta na vrácení</li>
+                    </ul>
+                  )}
                 </div>
               </div>
 
@@ -207,7 +245,9 @@ export default function ComplianceAuditorPage() {
                   </div>
                   <div>
                     <h4 className="font-bold text-white mb-1">Pillar 1: Cookie Opt-Out</h4>
-                    {botData.platform.isShoptet ? (
+                    {botData.isProtected ? (
+                        <p className="text-sm text-slate-400">Obsahuje Cookie lišta jasné tlačítko "Odmítnout vše"?</p>
+                    ) : botData.platform.isShoptet ? (
                       <p className="text-sm text-emerald-400 font-bold">
                         {botData.cookies.shoptetHasReject ? '✅ Shoptet nativně obsahuje tlačítko Odmítnout.' : '❌ Shoptet lišta nalezena, ale chybí tlačítko Odmítnout.'}
                       </p>
@@ -217,7 +257,7 @@ export default function ComplianceAuditorPage() {
                       </p>
                     ) : botData.platform.isWooCommerce ? (
                       <p className="text-sm text-purple-400 font-bold">
-                        {botData.cookies.wooHasReject ? '✅ WooCommerce / WP lišta obsahuje tlačítko Odmítnout.' : '❌ WooCommerce lišta detekována, ale zřejmě chybí tlačítko Odmítnout (např. pouze Customize).'}
+                        {botData.cookies.wooHasReject ? '✅ WooCommerce / WP lišta obsahuje tlačítko Odmítnout.' : '❌ WooCommerce lišta detekována, ale zřejmě chybí tlačítko Odmítnout.'}
                       </p>
                     ) : botData.platform.isUsercentrics ? (
                        <p className="text-sm text-blue-400 font-bold">
@@ -234,8 +274,8 @@ export default function ComplianceAuditorPage() {
                     <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 bg-slate-950" checked={manualChecks.checkoutObligation} onChange={() => toggleCheck('checkoutObligation')} />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white mb-1">Pillar 2: Tlačítko (Objednávka s platbou)</h4>
-                    <p className="text-sm text-slate-400">Je finální tlačítko formulováno právně správně (Objednávka zavazující k platbě)?</p>
+                    <h4 className="font-bold text-white mb-1">Pillar 2: Tlačítko v košíku</h4>
+                    <p className="text-sm text-slate-400">Zní text finálního tlačítka "Objednávka zavazující k platbě"?</p>
                   </div>
                 </label>
 
@@ -244,10 +284,34 @@ export default function ComplianceAuditorPage() {
                     <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 bg-slate-950" checked={manualChecks.omnibusPricing} onChange={() => toggleCheck('omnibusPricing')} />
                   </div>
                   <div>
-                    <h4 className="font-bold text-white mb-1">Pillar 3: Omnibus (Slevy)</h4>
-                    <p className="text-sm text-slate-400">Je u zlevněných produktů uvedena nejnižší cena za posledních 30 dnů?</p>
+                    <h4 className="font-bold text-white mb-1">Pillar 3: Slevy (Omnibus)</h4>
+                    <p className="text-sm text-slate-400">Je u slev uvedena nejnižší cena za posledních 30 dnů?</p>
                   </div>
                 </label>
+
+                {botData.isProtected && (
+                  <>
+                    <label className="flex items-start gap-4 p-6 rounded-xl bg-slate-900 border border-orange-800/30 cursor-pointer hover:bg-slate-800/50 transition-colors">
+                      <div className="pt-1">
+                        <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 bg-slate-950" checked={manualChecks.legalNotice} onChange={() => toggleCheck('legalNotice')} />
+                      </div>
+                      <div>
+                        <h4 className="font-bold text-white mb-1">Pillar 4: Provozovatel (Manuálně)</h4>
+                        <p className="text-sm text-slate-400">Jsou na webu jasně dohledatelné údaje IČO, DIČ a e-mail?</p>
+                      </div>
+                    </label>
+
+                    <label className="flex items-start gap-4 p-6 rounded-xl bg-slate-900 border border-orange-800/30 cursor-pointer hover:bg-slate-800/50 transition-colors">
+                      <div className="pt-1">
+                        <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 bg-slate-950" checked={manualChecks.terms14Days} onChange={() => toggleCheck('terms14Days')} />
+                      </div>
+                      <div>
+                        <h4 className="font-bold text-white mb-1">Pillar 5: Obchodní podmínky (Manuálně)</h4>
+                        <p className="text-sm text-slate-400">Informují VOP o možnosti odstoupení od smlouvy do 14 dnů?</p>
+                      </div>
+                    </label>
+                  </>
+                )}
 
               </div>
 
