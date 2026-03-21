@@ -11,7 +11,6 @@ export class FeedAnalyzer {
     const qualityIssues = this.analyzeQualityIssues(products);
     const recommendations = this.generateRecommendations(products, missingAttributes, qualityIssues);
     
-    // Výpočet skóre na základě kritických chyb
     const overallScore = this.calculateOverallScore(missingAttributes, qualityIssues, products.length);
     
     return {
@@ -50,48 +49,44 @@ export class FeedAnalyzer {
     return { shortTitles, longTitles, commonWords: {} };
   }
 
-  // --- PRIVÁTNÍ METODY UPRAVENÉ DLE TVÉHO INTERFACE ---
-
   private analyzeMissingAttributes(products: ProductFeedItem[]) {
-    const stats = {
+    return {
       critical: {
-        missingGTIN: 0,
-        missingBrand: 0,
+        missingGTIN: products.filter(p => !p.ean).length,
+        missingBrand: products.filter(p => !p.brand).length,
         missingMPN: 0,
-        missingImages: 0,
-        missingIdentifiers: 0,
+        missingImages: products.filter(p => !p.image_link).length,
+        missingIdentifiers: products.filter(p => !p.id).length,
       },
       recommended: {
-        missingDescriptions: 0,
-        missingCategories: 0,
+        missingDescriptions: products.filter(p => !p.description).length,
+        missingCategories: products.filter(p => !p.category).length,
         missingColors: 0,
         missingSizes: 0,
       }
     };
-
-    products.forEach(p => {
-      // Kritické (podle tvého interface)
-      if (!p.ean) stats.critical.missingGTIN++;
-      if (!p.brand) stats.critical.missingBrand++;
-      if (!p.image_link) stats.critical.missingImages++;
-      if (!p.id) stats.critical.missingIdentifiers++;
-      // MPN (Manufacturer Part Number) - pokud ho nemáme v parseru, necháme 0 nebo mapujeme
-      
-      // Doporučené
-      if (!p.description) stats.recommended.missingDescriptions++;
-      if (!p.category) stats.recommended.missingCategories++;
-    });
-
-    return stats;
   }
 
   private analyzeQualityIssues(products: ProductFeedItem[]) {
-    // Tady předpokládám strukturu dle tvého dashboardu, 
-    // pokud by to házelo chybu, musíme upravit i toto.
+    // 🎯 Tady je ta oprava pro Vercel - struktura přesně podle tvého rozhraní
     return {
-      shortTitles: products.filter(p => p.title.length < 25).length,
-      missingDescriptions: products.filter(p => !p.description || p.description.length < 50).length,
-      duplicateIds: 0 
+      titleIssues: {
+        tooShort: products.filter(p => p.title.length < 25).length,
+        tooLong: products.filter(p => p.title.length > 150).length,
+        missingBrand: products.filter(p => p.brand && !p.title.includes(p.brand)).length,
+      },
+      descriptionIssues: {
+        tooShort: products.filter(p => p.description && p.description.length < 50).length,
+        missing: products.filter(p => !p.description).length,
+      },
+      imageIssues: {
+        missing: products.filter(p => !p.image_link).length,
+        potentiallyBroken: 0, // Placeholder
+      },
+      priceIssues: {
+        invalid: products.filter(p => isNaN(parseFloat(p.price))).length,
+        zero: products.filter(p => parseFloat(p.price) === 0).length,
+      }
     };
   }
 
@@ -104,31 +99,18 @@ export class FeedAnalyzer {
       recs.push({
         priority: 'CRITICAL',
         text: `Chybějící EAN (GTIN) u ${Math.round((missing.critical.missingGTIN / total) * 100)}% produktů.`,
-        solution: 'Doplňte čárové kódy, bez nich vás srovnávače nebudou párovat.',
+        solution: 'Doplňte čárové kódy pro správné párování.',
         impact: 'Vysoký'
       });
     }
-
-    if (missing.recommended.missingCategories > 0) {
-      recs.push({
-        priority: 'MEDIUM',
-        text: `Kategorie chybí u ${missing.recommended.missingCategories} položek.`,
-        solution: 'Nastavte správný CATEGORYTEXT pro lepší dohledatelnost.',
-        impact: 'Střední'
-      });
-    }
-
     return recs;
   }
 
   private calculateOverallScore(missing: any, quality: any, total: number): number {
     if (total === 0) return 0;
     let penalty = 0;
-    // Kritické chyby mají velkou váhu
-    penalty += (missing.critical.missingGTIN / total) * 50;
-    penalty += (missing.critical.missingBrand / total) * 20;
-    penalty += (quality.shortTitles / total) * 10;
-    
+    penalty += (missing.critical.missingGTIN / total) * 40;
+    penalty += (quality.titleIssues.tooShort / total) * 10;
     return Math.max(0, Math.min(100, 100 - penalty));
   }
 
