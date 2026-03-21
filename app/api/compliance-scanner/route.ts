@@ -31,31 +31,51 @@ export async function POST(request: Request) {
     const lowerHtml = html.toLowerCase();
 
     // --- PILLAR 1: COOKIES (CMP & PLATFORM DETECTION) ---
-    const cmps = ['cookiebot', 'onetrust', 'cookieyes', 'didomi', 'usercentrics', 'klaro', 'tarteaucitron', 'complianz'];
+    // Profi platformy a časté WordPress pluginy
+    const cmps = ['cookiebot', 'onetrust', 'cookieyes', 'didomi', 'usercentrics', 'klaro', 'tarteaucitron', 'complianz', 'cookie-notice'];
     const foundCMPs = cmps.filter(cmp => lowerHtml.includes(cmp));
     
-    // SHOPTET SPECIFIC DETECTION
+    // SHOPTET
     const isShoptet = lowerHtml.includes('shoptet') || html.includes('js-siteCookies');
     let shoptetHasReject = false;
-    
     if (isShoptet) {
       shoptetHasReject = html.includes('data-testid="buttonCookiesReject"') || 
                          html.includes('value="reject"') || 
                          html.includes('Odmítnout');
     }
 
-    // USERCENTRICS SPECIFIC DETECTION
+    // USERCENTRICS
     const isUsercentrics = lowerHtml.includes('usercentrics') || html.includes('data-testid="uc-container"') || html.includes('id="uc-center-container"');
     if (isUsercentrics && !foundCMPs.includes('usercentrics')) {
         foundCMPs.push('usercentrics');
     }
-    
     let ucHasReject = false;
     if (isUsercentrics) {
-        // Usercentrics standardně používá uc-deny-all-button, nebo hledáme text Odmítnout v okolí
         ucHasReject = html.includes('data-testid="uc-deny-all-button"') || 
                       html.includes('id="uc-btn-deny-banner"') ||
                       (html.includes('uc-container') && html.includes('Odmítnout'));
+    }
+
+    // UPGATES
+    const isUpgates = html.includes('CaSaveAll') || html.includes('CaSettings') || lowerHtml.includes('upgates');
+    let upgatesHasReject = false;
+    if (isUpgates) {
+        upgatesHasReject = html.includes('CaSaveNone') || 
+                           html.includes('ca-btn-dis') || 
+                           html.includes('Nesouhlasím');
+    }
+
+    // WOOCOMMERCE / WORDPRESS
+    const isWooCommerce = lowerHtml.includes('wp-content/plugins/woocommerce') || 
+                          lowerHtml.includes('woocommerce-') || 
+                          html.includes('wccom-privacy-banner');
+    let wooHasReject = false;
+    if (isWooCommerce) {
+        // Hledáme standardní WordPress/Woo odmítací tlačítka v lištách
+        wooHasReject = html.includes('Reject all') || 
+                       html.includes('Odmítnout vše') || 
+                       html.includes('Nesouhlasím') ||
+                       (html.includes('wccom-privacy-banner') && html.includes('Reject'));
     }
 
     let hasProfessionalCMP = foundCMPs.length > 0 || isUsercentrics;
@@ -94,13 +114,17 @@ export async function POST(request: Request) {
         scannedUrl: url,
         platform: {
           isShoptet: isShoptet,
-          isUsercentrics: isUsercentrics
+          isUsercentrics: isUsercentrics,
+          isUpgates: isUpgates,
+          isWooCommerce: isWooCommerce
         },
         cookies: {
           hasCMP: hasProfessionalCMP,
           detectedPlatforms: foundCMPs,
           shoptetHasReject: shoptetHasReject,
-          ucHasReject: ucHasReject
+          ucHasReject: ucHasReject,
+          upgatesHasReject: upgatesHasReject,
+          wooHasReject: wooHasReject
         },
         legalNotice: {
           hasVATorID: hasVAT,
