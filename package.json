@@ -13,7 +13,8 @@
     "next": "16.1.6",
     "react": "19.2.3",
     "react-dom": "19.2.3",
-    "fast-xml-parser": "^4.5.0"
+    "fast-xml-parser": "^4.5.0",
+    "axios": "^1.6.8"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.2.1",
