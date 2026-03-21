@@ -200,8 +200,8 @@ export class FeedAnalyzer {
    */
   private generateRecommendations(
     products: ProductFeedItem[],
-    missingAttrs: any,
-    qualityIssues: any
+    missingAttrs: FeedHealthReport['missingAttributes'],
+    qualityIssues: FeedHealthReport['qualityIssues']
   ): RecommendationItem[] {
     const recs: RecommendationItem[] = [];
 
@@ -294,8 +294,8 @@ export class FeedAnalyzer {
    * Calculate overall health score (0-100)
    */
   private calculateOverallScore(
-    missingAttrs: any,
-    qualityIssues: any,
+    missingAttrs: FeedHealthReport['missingAttributes'],
+    qualityIssues: FeedHealthReport['qualityIssues'],
     totalProducts: number
   ): number {
     let score = 100;
