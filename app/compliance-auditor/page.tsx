@@ -3,8 +3,20 @@ import { useState, useEffect } from 'react'
 
 interface BotResults {
   scannedUrl: string;
-  platform: { isShoptet: boolean; isUsercentrics: boolean };
-  cookies: { hasCMP: boolean; detectedPlatforms: string[]; shoptetHasReject: boolean; ucHasReject: boolean };
+  platform: { 
+    isShoptet: boolean; 
+    isUsercentrics: boolean; 
+    isUpgates: boolean;
+    isWooCommerce: boolean;
+  };
+  cookies: { 
+    hasCMP: boolean; 
+    detectedPlatforms: string[]; 
+    shoptetHasReject: boolean; 
+    ucHasReject: boolean;
+    upgatesHasReject: boolean;
+    wooHasReject: boolean;
+  };
   legalNotice: { hasVATorID: boolean; hasEmail: boolean; impressumUrlFound: string | null };
   terms: { tcUrlFound: string | null; has14DayRule: boolean };
 }
@@ -27,8 +39,10 @@ export default function ComplianceAuditorPage() {
     
     const autoShoptet = botData.platform.isShoptet && botData.cookies.shoptetHasReject;
     const autoUsercentrics = botData.platform.isUsercentrics && botData.cookies.ucHasReject;
+    const autoUpgates = botData.platform.isUpgates && botData.cookies.upgatesHasReject;
+    const autoWoo = botData.platform.isWooCommerce && botData.cookies.wooHasReject;
     
-    if (autoShoptet || autoUsercentrics) {
+    if (autoShoptet || autoUsercentrics || autoUpgates || autoWoo) {
       setManualChecks(prev => ({ ...prev, cookiesRejectBtn: true }));
     }
   }, [botData])
@@ -69,7 +83,9 @@ export default function ComplianceAuditorPage() {
 
     // Pillar 1: Cookies
     const autoPassed = (botData.platform.isShoptet && botData.cookies.shoptetHasReject) || 
-                       (botData.platform.isUsercentrics && botData.cookies.ucHasReject);
+                       (botData.platform.isUsercentrics && botData.cookies.ucHasReject) ||
+                       (botData.platform.isUpgates && botData.cookies.upgatesHasReject) ||
+                       (botData.platform.isWooCommerce && botData.cookies.wooHasReject);
                        
     if (manualChecks.cookiesRejectBtn || autoPassed) score += pointsPerPillar;
     else if (botData.cookies.hasCMP) score += (pointsPerPillar / 2);
@@ -127,15 +143,30 @@ export default function ComplianceAuditorPage() {
             <div className="mb-8 p-8 rounded-2xl border flex items-center justify-between shadow-2xl bg-slate-900 border-slate-800">
               <div>
                 <h2 className="text-2xl font-bold text-white">Celkové Compliance Skóre</h2>
-                <div className="flex gap-2 mt-2">
+                <div className="flex flex-wrap gap-2 mt-2">
                     {botData.platform.isShoptet && (
                       <span className="px-3 py-1 bg-green-900/50 text-green-400 text-xs font-bold rounded border border-green-800">
                         🟢 Platforma: Shoptet
                       </span>
                     )}
+                    {botData.platform.isUpgates && (
+                      <span className="px-3 py-1 bg-orange-900/50 text-orange-400 text-xs font-bold rounded border border-orange-800">
+                        🟠 Platforma: Upgates
+                      </span>
+                    )}
+                    {botData.platform.isWooCommerce && (
+                      <span className="px-3 py-1 bg-purple-900/50 text-purple-400 text-xs font-bold rounded border border-purple-800">
+                        🟣 Platforma: WooCommerce / WP
+                      </span>
+                    )}
                     {botData.platform.isUsercentrics && (
                       <span className="px-3 py-1 bg-blue-900/50 text-blue-400 text-xs font-bold rounded border border-blue-800">
                         🛡️ CMP: Usercentrics
+                      </span>
+                    )}
+                    {botData.cookies.detectedPlatforms.length > 0 && !botData.platform.isUsercentrics && (
+                      <span className="px-3 py-1 bg-blue-900/50 text-blue-400 text-xs font-bold rounded border border-blue-800">
+                        🛡️ CMP: {botData.cookies.detectedPlatforms[0]}
                       </span>
                     )}
                 </div>
@@ -170,7 +201,7 @@ export default function ComplianceAuditorPage() {
               <div className="space-y-6">
                 <h3 className="text-xl font-bold text-purple-400 flex items-center gap-2"><span>🧑‍⚖️</span> Expertní ověření</h3>
                 
-                <label className={`flex items-start gap-4 p-6 rounded-xl border transition-colors cursor-pointer ${(botData.platform.isShoptet && botData.cookies.shoptetHasReject) || (botData.platform.isUsercentrics && botData.cookies.ucHasReject) ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-slate-900 border-slate-800 hover:bg-slate-800/50'}`}>
+                <label className={`flex items-start gap-4 p-6 rounded-xl border transition-colors cursor-pointer ${(botData.platform.isShoptet && botData.cookies.shoptetHasReject) || (botData.platform.isUsercentrics && botData.cookies.ucHasReject) || (botData.platform.isUpgates && botData.cookies.upgatesHasReject) || (botData.platform.isWooCommerce && botData.cookies.wooHasReject) ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-slate-900 border-slate-800 hover:bg-slate-800/50'}`}>
                   <div className="pt-1">
                     <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 focus:ring-purple-500 bg-slate-950" checked={manualChecks.cookiesRejectBtn} onChange={() => toggleCheck('cookiesRejectBtn')} />
                   </div>
@@ -179,6 +210,14 @@ export default function ComplianceAuditorPage() {
                     {botData.platform.isShoptet ? (
                       <p className="text-sm text-emerald-400 font-bold">
                         {botData.cookies.shoptetHasReject ? '✅ Shoptet nativně obsahuje tlačítko Odmítnout.' : '❌ Shoptet lišta nalezena, ale chybí tlačítko Odmítnout.'}
+                      </p>
+                    ) : botData.platform.isUpgates ? (
+                      <p className="text-sm text-orange-400 font-bold">
+                        {botData.cookies.upgatesHasReject ? '✅ Upgates nativně obsahuje tlačítko Nesouhlasím.' : '❌ Upgates lišta nalezena, ale chybí jasné tlačítko pro nesouhlas.'}
+                      </p>
+                    ) : botData.platform.isWooCommerce ? (
+                      <p className="text-sm text-purple-400 font-bold">
+                        {botData.cookies.wooHasReject ? '✅ WooCommerce / WP lišta obsahuje tlačítko Odmítnout.' : '❌ WooCommerce lišta detekována, ale zřejmě chybí tlačítko Odmítnout (např. pouze Customize).'}
                       </p>
                     ) : botData.platform.isUsercentrics ? (
                        <p className="text-sm text-blue-400 font-bold">
