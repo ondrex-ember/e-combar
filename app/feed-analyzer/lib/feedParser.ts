@@ -163,24 +163,25 @@ export class FeedParser {
               `product-${index}`,
               
           // Názvy a texty (Heureka, Ceneo, Google)
-          title: this.getMultiXMLValue(item, ['g:title', 'PRODUCTNAME', 'name', 'title', 'productname']),
-          description: this.getMultiXMLValue(item, ['g:description', 'DESCRIPTION', 'desc', 'description', 'summary', 'content']),
+           title: this.getMultiXMLValue(item, ['g:title', 'PRODUCTNAME', 'PRODUCT_NAME', 'NAME', 'TITLE', 'name', 'title', 'productname', 'Nazev']),
+           description: this.getMultiXMLValue(item, ['g:description', 'DESCRIPTION', 'POPIS', 'desc', 'description', 'summary', 'content']),
                       
           // Odkazy
-          link: this.getMultiXMLValue(item, ['g:link', 'URL', 'link']) || 
-                this.getXMLAttribute(item.querySelector('link'), 'href'),
+          link: this.getMultiXMLValue(item, ['g:link', 'URL', 'LINK', 'link']) || 
+          this.getXMLAttribute(item.querySelector('link'), 'href'),
                 
-          image_link: this.getMultiXMLValue(item, ['g:image_link', 'IMGURL', 'image', 'image_url', 'imageUrl']),
-                      
+          image_link: this.getMultiXMLValue(item, ['g:image_link', 'IMGURL', 'IMAGE', 'image', 'image_url', 'imageUrl']),                      
+          
           // Ceny a dostupnost
-          price: this.getMultiXMLValue(item, ['g:price', 'PRICE_VAT', 'PRICE', 'price']),
+          price: this.getMultiXMLValue(item, ['g:price', 'PRICE_VAT', 'PRICE', 'CENA', 'price']),
           availability: this.normalizeAvailability(
-            this.getMultiXMLValue(item, ['g:availability', 'DELIVERY_DATE', 'availability', 'avail', 'stock_status'])
+          this.getMultiXMLValue(item, ['g:availability', 'DELIVERY_DATE', 'AVAILABILITY', 'availability', 'avail', 'stock_status'])
           ),
           
+          
           // Ostatní atributy
-          brand: this.getMultiXMLValue(item, ['g:brand', 'MANUFACTURER', 'brand', 'producer']),
-          gtin: this.getMultiXMLValue(item, ['g:gtin', 'EAN', 'gtin', 'ean']),
+          brand: this.getMultiXMLValue(item, ['g:brand', 'MANUFACTURER', 'VÝROBCE', 'VYROBCE', 'BRAND', 'brand', 'producer']),
+          gtin: this.getMultiXMLValue(item, ['g:gtin', 'EAN', 'GTIN', 'gtin', 'ean']),
           mpn: this.getMultiXMLValue(item, ['g:mpn', 'PRODUCTNO', 'mpn']),
           product_type: this.getMultiXMLValue(item, ['g:product_type', 'CATEGORYTEXT', 'category']),
           google_product_category: this.getXMLValue(item, 'g:google_product_category'),
