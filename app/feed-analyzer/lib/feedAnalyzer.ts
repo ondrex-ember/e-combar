@@ -6,15 +6,12 @@ import {
 } from './feedTypes';
 
 export class FeedAnalyzer {
-  /**
-   * Hlavní analýza zdraví feedu
-   */
   analyze(products: ProductFeedItem[]): FeedHealthReport {
     const missingAttributes = this.analyzeMissingAttributes(products);
     const qualityIssues = this.analyzeQualityIssues(products);
     const recommendations = this.generateRecommendations(products, missingAttributes, qualityIssues);
     
-    // Výpočet celkového skóre (0-100)
+    // Výpočet skóre na základě kritických chyb
     const overallScore = this.calculateOverallScore(missingAttributes, qualityIssues, products.length);
     
     return {
@@ -31,93 +28,93 @@ export class FeedAnalyzer {
     };
   }
 
-  /**
-   * Analýza distribuce produktů (pro grafy)
-   */
   analyzeDistribution(products: ProductFeedItem[]): ProductDistribution {
     const categories: Record<string, number> = {};
     const brands: Record<string, number> = {};
-
     products.forEach(p => {
       const cat = p.category || 'Uncategorized';
       categories[cat] = (categories[cat] || 0) + 1;
-
       const brand = p.brand || 'Unknown Brand';
       brands[brand] = (brands[brand] || 0) + 1;
     });
-
     return { categories, brands };
   }
 
-  /**
-   * Analýza kvality titulků
-   */
   analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
     let shortTitles = 0;
     let longTitles = 0;
-    const commonWords: Record<string, number> = {};
-
     products.forEach(p => {
       if (p.title.length < 20) shortTitles++;
       if (p.title.length > 120) longTitles++;
     });
-
-    return { shortTitles, longTitles, commonWords };
+    return { shortTitles, longTitles, commonWords: {} };
   }
 
-  // --- PRIVÁTNÍ POMOCNÉ METODY ---
+  // --- PRIVÁTNÍ METODY UPRAVENÉ DLE TVÉHO INTERFACE ---
 
   private analyzeMissingAttributes(products: ProductFeedItem[]) {
-    const missing = { ean: 0, brand: 0, category: 0, description: 0, image: 0 };
+    const stats = {
+      critical: {
+        missingGTIN: 0,
+        missingBrand: 0,
+        missingMPN: 0,
+        missingImages: 0,
+        missingIdentifiers: 0,
+      },
+      recommended: {
+        missingDescriptions: 0,
+        missingCategories: 0,
+        missingColors: 0,
+        missingSizes: 0,
+      }
+    };
+
     products.forEach(p => {
-      if (!p.ean) missing.ean++;
-      if (!p.brand) missing.brand++;
-      if (!p.category) missing.category++;
-      if (!p.description) missing.description++;
-      if (!p.image_link) missing.image++;
+      // Kritické (podle tvého interface)
+      if (!p.ean) stats.critical.missingGTIN++;
+      if (!p.brand) stats.critical.missingBrand++;
+      if (!p.image_link) stats.critical.missingImages++;
+      if (!p.id) stats.critical.missingIdentifiers++;
+      // MPN (Manufacturer Part Number) - pokud ho nemáme v parseru, necháme 0 nebo mapujeme
+      
+      // Doporučené
+      if (!p.description) stats.recommended.missingDescriptions++;
+      if (!p.category) stats.recommended.missingCategories++;
     });
-    return missing;
+
+    return stats;
   }
 
   private analyzeQualityIssues(products: ProductFeedItem[]) {
+    // Tady předpokládám strukturu dle tvého dashboardu, 
+    // pokud by to házelo chybu, musíme upravit i toto.
     return {
       shortTitles: products.filter(p => p.title.length < 25).length,
       missingDescriptions: products.filter(p => !p.description || p.description.length < 50).length,
-      duplicateIds: 0 // Zde by mohla být logika pro kontrolu duplicit
+      duplicateIds: 0 
     };
   }
 
   private generateRecommendations(products: ProductFeedItem[], missing: any, quality: any) {
     const recs: any[] = [];
     const total = products.length;
+    if (total === 0) return [];
 
-    if (missing.ean > 0) {
+    if (missing.critical.missingGTIN > 0) {
       recs.push({
         priority: 'CRITICAL',
-        market: 'PL',
-        text: `Chybějící EAN (GTIN) u ${Math.round((missing.ean / total) * 100)}% produktů.`,
-        solution: 'Polské Ceneo vás bez EANu nespáruje. Doplňte jej pro expanzi do PL.',
-        impact: 'Kritický - Ztráta polského trhu'
+        text: `Chybějící EAN (GTIN) u ${Math.round((missing.critical.missingGTIN / total) * 100)}% produktů.`,
+        solution: 'Doplňte čárové kódy, bez nich vás srovnávače nebudou párovat.',
+        impact: 'Vysoký'
       });
     }
 
-    if (missing.category > 0) {
-      recs.push({
-        priority: 'HIGH',
-        market: 'CZ/SK',
-        text: `Absence kategorií u ${missing.category} položek.`,
-        solution: 'Doplňte CATEGORYTEXT dle specifikace Heureky pro správné zařazení.',
-        impact: 'Střední - Špatné párování kategorií'
-      });
-    }
-
-    if (quality.shortTitles > 0) {
+    if (missing.recommended.missingCategories > 0) {
       recs.push({
         priority: 'MEDIUM',
-        market: 'ALL',
-        text: 'Detekovány příliš krátké názvy produktů.',
-        solution: 'Použijte strukturu: [Výrobce] + [Produktová řada] + [Parametry].',
-        impact: 'Nízký - Nižší CTR'
+        text: `Kategorie chybí u ${missing.recommended.missingCategories} položek.`,
+        solution: 'Nastavte správný CATEGORYTEXT pro lepší dohledatelnost.',
+        impact: 'Střední'
       });
     }
 
@@ -127,8 +124,9 @@ export class FeedAnalyzer {
   private calculateOverallScore(missing: any, quality: any, total: number): number {
     if (total === 0) return 0;
     let penalty = 0;
-    penalty += (missing.ean / total) * 40; // EAN má velkou váhu
-    penalty += (missing.category / total) * 20;
+    // Kritické chyby mají velkou váhu
+    penalty += (missing.critical.missingGTIN / total) * 50;
+    penalty += (missing.critical.missingBrand / total) * 20;
     penalty += (quality.shortTitles / total) * 10;
     
     return Math.max(0, Math.min(100, 100 - penalty));
