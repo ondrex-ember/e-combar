@@ -2,7 +2,8 @@ import {
   ProductFeedItem, 
   FeedHealthReport, 
   ProductDistribution, 
-  TitleAnalysis 
+  TitleAnalysis,
+  RecommendationItem
 } from './feedTypes';
 
 export class FeedAnalyzer {
@@ -28,88 +29,138 @@ export class FeedAnalyzer {
   }
 
   analyzeDistribution(products: ProductFeedItem[]): ProductDistribution {
-    const categories: Record<string, number> = {};
-    const brands: Record<string, number> = {};
+    const total = products.length;
+    const catMap: Record<string, { count: number; totalBasePrice: number }> = {};
+    const brandMap: Record<string, number> = {};
+    const availabilityMap = {
+      'in stock': 0,
+      'out of stock': 0,
+      'preorder': 0,
+      'backorder': 0,
+      'unknown': 0
+    };
+
     products.forEach(p => {
-      const cat = p.category || 'Uncategorized';
-      categories[cat] = (categories[cat] || 0) + 1;
-      const brand = p.brand || 'Unknown Brand';
-      brands[brand] = (brands[brand] || 0) + 1;
+      // Kategorie
+      const cat = p.google_product_category || 'Uncategorized';
+      if (!catMap[cat]) catMap[cat] = { count: 0, totalBasePrice: 0 };
+      catMap[cat].count++;
+      catMap[cat].totalBasePrice += parseFloat(p.price) || 0;
+
+      // Značky
+      const brand = p.brand || 'Unknown';
+      brandMap[brand] = (brandMap[brand] || 0) + 1;
+
+      // Dostupnost
+      if (p.availability === 'in stock') availabilityMap['in stock']++;
+      else if (p.availability === 'out of stock') availabilityMap['out of stock']++;
+      else if (p.availability === 'preorder') availabilityMap['preorder']++;
+      else if (p.availability === 'backorder') availabilityMap['backorder']++;
+      else availabilityMap['unknown']++;
     });
-    return { categories, brands };
+
+    return {
+      byCategory: Object.entries(catMap).map(([name, data]) => ({
+        name,
+        count: data.count,
+        percentage: total > 0 ? (data.count / total) * 100 : 0,
+        avgPrice: data.count > 0 ? data.totalBasePrice / data.count : 0
+      })),
+      byBrand: Object.entries(brandMap).map(([name, count]) => ({
+        name,
+        count,
+        percentage: total > 0 ? (count / total) * 100 : 0
+      })),
+      byPriceRange: [], // Implementace dle potřeby
+      byAvailability: availabilityMap
+    };
   }
 
   analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
-    let shortTitles = 0;
-    let longTitles = 0;
+    const total = products.length;
+    let totalLength = 0;
+    const patterns = { withBrand: 0, withColor: 0, withSize: 0, withPrice: 0 };
+
     products.forEach(p => {
-      if (p.title.length < 20) shortTitles++;
-      if (p.title.length > 120) longTitles++;
+      totalLength += p.title.length;
+      if (p.brand && p.title.toLowerCase().includes(p.brand.toLowerCase())) patterns.withBrand++;
+      if (p.color && p.title.toLowerCase().includes(p.color.toLowerCase())) patterns.withColor++;
+      if (p.size && p.title.toLowerCase().includes(p.size.toLowerCase())) patterns.withSize++;
     });
-    return { shortTitles, longTitles, commonWords: {} };
+
+    return {
+      averageLength: total > 0 ? totalLength / total : 0,
+      lengthDistribution: [],
+      patterns,
+      suggestions: []
+    };
   }
+
+  // --- PRIVÁTNÍ METODY STRICKTNĚ DLE feedTypes.ts ---
 
   private analyzeMissingAttributes(products: ProductFeedItem[]) {
     return {
       critical: {
-        missingGTIN: products.filter(p => !p.ean).length,
+        missingGTIN: products.filter(p => !p.gtin).length,
         missingBrand: products.filter(p => !p.brand).length,
-        missingMPN: 0,
+        missingMPN: products.filter(p => !p.mpn).length,
         missingImages: products.filter(p => !p.image_link).length,
-        missingIdentifiers: products.filter(p => !p.id).length,
+        missingIdentifiers: products.filter(p => !p.gtin && !p.mpn && !p.brand).length,
       },
       recommended: {
         missingDescriptions: products.filter(p => !p.description).length,
-        missingCategories: products.filter(p => !p.category).length,
-        missingColors: 0,
-        missingSizes: 0,
+        missingCategories: products.filter(p => !p.google_product_category).length,
+        missingColors: products.filter(p => !p.color).length,
+        missingSizes: products.filter(p => !p.size).length,
       }
     };
   }
 
   private analyzeQualityIssues(products: ProductFeedItem[]) {
-    // 🎯 Tady je ta oprava pro Vercel - struktura přesně podle tvého rozhraní
     return {
       titleIssues: {
         tooShort: products.filter(p => p.title.length < 25).length,
         tooLong: products.filter(p => p.title.length > 150).length,
-        missingBrand: products.filter(p => p.brand && !p.title.includes(p.brand)).length,
+        missingBrand: products.filter(p => p.brand && !p.title.toLowerCase().includes(p.brand.toLowerCase())).length,
       },
       descriptionIssues: {
-        tooShort: products.filter(p => p.description && p.description.length < 50).length,
+        tooShort: products.filter(p => p.description && p.description.length < 100).length,
         missing: products.filter(p => !p.description).length,
       },
       imageIssues: {
         missing: products.filter(p => !p.image_link).length,
-        potentiallyBroken: 0, // Placeholder
+        potentiallyBroken: 0,
       },
       priceIssues: {
-        invalid: products.filter(p => isNaN(parseFloat(p.price))).length,
-        zero: products.filter(p => parseFloat(p.price) === 0).length,
+        invalidFormat: products.filter(p => isNaN(parseFloat(p.price))).length,
+        zeroPrices: products.filter(p => parseFloat(p.price) === 0).length,
+        missing: products.filter(p => !p.price).length,
       }
     };
   }
 
-  private generateRecommendations(products: ProductFeedItem[], missing: any, quality: any) {
-    const recs: any[] = [];
+  private generateRecommendations(products: ProductFeedItem[], missing: any, quality: any): RecommendationItem[] {
+    const recs: RecommendationItem[] = [];
     const total = products.length;
-    if (total === 0) return [];
 
     if (missing.critical.missingGTIN > 0) {
       recs.push({
-        priority: 'CRITICAL',
-        text: `Chybějící EAN (GTIN) u ${Math.round((missing.critical.missingGTIN / total) * 100)}% produktů.`,
-        solution: 'Doplňte čárové kódy pro správné párování.',
-        impact: 'Vysoký'
+        priority: 'critical',
+        category: 'attributes',
+        issue: 'Chybějící GTIN (EAN)',
+        affectedProducts: missing.critical.missingGTIN,
+        impact: 'Zásadní omezení viditelnosti v Google Shopping',
+        action: 'Doplňte EAN kódy od výrobců.'
       });
     }
+
     return recs;
   }
 
   private calculateOverallScore(missing: any, quality: any, total: number): number {
     if (total === 0) return 0;
     let penalty = 0;
-    penalty += (missing.critical.missingGTIN / total) * 40;
+    penalty += (missing.critical.missingGTIN / total) * 50;
     penalty += (quality.titleIssues.tooShort / total) * 10;
     return Math.max(0, Math.min(100, 100 - penalty));
   }
