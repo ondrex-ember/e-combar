@@ -110,7 +110,7 @@ export class FeedAnalyzer {
 
     products.forEach(p => {
       // Title issues
-      if (p.title.length < 30) titleTooShort++;
+      if (p.title.length > 0 && p.title.length < 30) titleTooShort++;
       if (p.title.length > 150) titleTooLong++;
       if (p.brand && !p.title.toLowerCase().includes(p.brand.toLowerCase())) {
         titleMissingBrand++;
@@ -300,30 +300,26 @@ export class FeedAnalyzer {
   ): number {
     let score = 100;
 
-    // Deduct for missing critical attributes
     const criticalMissingPct = (
       missingAttrs.critical.missingGTIN +
       missingAttrs.critical.missingBrand +
       missingAttrs.critical.missingImages
     ) / (totalProducts * 3);
-    score -= criticalMissingPct * 40; // Up to -40 points
+    score -= criticalMissingPct * 40; 
 
-    // Deduct for quality issues
     const qualityIssuePct = (
       qualityIssues.titleIssues.tooShort +
       qualityIssues.titleIssues.tooLong +
       qualityIssues.descriptionIssues.missing
     ) / (totalProducts * 3);
-    score -= qualityIssuePct * 30; // Up to -30 points
+    score -= qualityIssuePct * 30; 
 
-    // Deduct for price issues
     const priceIssuePct = (
       qualityIssues.priceIssues.missing +
       qualityIssues.priceIssues.invalidFormat
     ) / (totalProducts * 2);
-    score -= priceIssuePct * 20; // Up to -20 points
+    score -= priceIssuePct * 20; 
 
-    // Deduct for missing identifiers (critical)
     if (missingAttrs.critical.missingIdentifiers > 0) {
       const identifierPct = missingAttrs.critical.missingIdentifiers / totalProducts;
       score -= identifierPct * 10;
@@ -336,10 +332,9 @@ export class FeedAnalyzer {
    * Analyze product distribution
    */
   analyzeDistribution(products: ProductFeedItem[]): ProductDistribution {
-    // By category
     const categoryMap = new Map<string, { count: number; totalPrice: number }>();
     products.forEach(p => {
-      const cat = p.product_type || p.google_product_category || 'Uncategorized';
+      const cat = p.product_type || p.google_product_category || 'Nezařazeno';
       const existing = categoryMap.get(cat) || { count: 0, totalPrice: 0 };
       const price = this.extractNumericPrice(p.price || '0');
       categoryMap.set(cat, {
@@ -358,10 +353,9 @@ export class FeedAnalyzer {
       .sort((a, b) => b.count - a.count)
       .slice(0, 10);
 
-    // By brand
     const brandMap = new Map<string, number>();
     products.forEach(p => {
-      const brand = p.brand || 'No Brand';
+      const brand = p.brand || 'Bez značky';
       brandMap.set(brand, (brandMap.get(brand) || 0) + 1);
     });
 
@@ -374,7 +368,6 @@ export class FeedAnalyzer {
       .sort((a, b) => b.count - a.count)
       .slice(0, 10);
 
-    // By price range
     const priceRanges = [
       { range: '0-500', min: 0, max: 500 },
       { range: '500-1000', min: 500, max: 1000 },
@@ -395,7 +388,6 @@ export class FeedAnalyzer {
       };
     });
 
-    // By availability
     const byAvailability = {
       'in stock': products.filter(p => p.availability === 'in stock').length,
       'out of stock': products.filter(p => p.availability === 'out of stock').length,
@@ -413,10 +405,9 @@ export class FeedAnalyzer {
   }
 
   /**
-   * Analyze title optimization
+   * Analyze title optimization (Vylepšená verze řešící prázdné titulky)
    */
-analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
-    // Filtrujeme jen reálné titulky, aby nám nuly nekazily průměr!
+  analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
     const validLengths = products
       .map(p => p.title?.trim().length || 0)
       .filter(len => len > 0);
@@ -426,7 +417,7 @@ analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
       : 0;
 
     const lengthRanges = [
-      { range: 'Chybí (0)', min: 0, max: 1 }, // Nová kategorie pro chybějící
+      { range: 'Chybí (0)', min: 0, max: 1 }, 
       { range: '1-30 (Krátké)', min: 1, max: 30 },
       { range: '30-50', min: 30, max: 50 },
       { range: '50-70', min: 50, max: 70 },
@@ -444,10 +435,10 @@ analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
     }));
 
     const patterns = {
-      withBrand: products.filter(p => p.brand && p.title.toLowerCase().includes(p.brand.toLowerCase())).length,
-      withColor: products.filter(p => p.color && p.title.toLowerCase().includes(p.color.toLowerCase())).length,
-      withSize: products.filter(p => p.size && p.title.toLowerCase().includes(p.size.toLowerCase())).length,
-      withPrice: products.filter(p => /\d+\s*(kč|czk|eur|€)/i.test(p.title)).length,
+      withBrand: products.filter(p => p.brand && p.title?.toLowerCase().includes(p.brand.toLowerCase())).length,
+      withColor: products.filter(p => p.color && p.title?.toLowerCase().includes(p.color.toLowerCase())).length,
+      withSize: products.filter(p => p.size && p.title?.toLowerCase().includes(p.size.toLowerCase())).length,
+      withPrice: products.filter(p => /\d+\s*(kč|czk|eur|€)/i.test(p.title || '')).length,
     };
 
     const suggestions: string[] = [];
@@ -465,3 +456,4 @@ analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
       suggestions,
     };
   }
+}
