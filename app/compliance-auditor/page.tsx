@@ -3,8 +3,8 @@ import { useState, useEffect } from 'react'
 
 interface BotResults {
   scannedUrl: string;
-  platform: { isShoptet: boolean };
-  cookies: { hasCMP: boolean; detectedPlatforms: string[]; shoptetHasReject: boolean };
+  platform: { isShoptet: boolean; isUsercentrics: boolean };
+  cookies: { hasCMP: boolean; detectedPlatforms: string[]; shoptetHasReject: boolean; ucHasReject: boolean };
   legalNotice: { hasVATorID: boolean; hasEmail: boolean; impressumUrlFound: string | null };
   terms: { tcUrlFound: string | null; has14DayRule: boolean };
 }
@@ -21,9 +21,14 @@ export default function ComplianceAuditorPage() {
     omnibusPricing: false,
   })
 
-  // Automatické zaškrtnutí Cookies, pokud to bot zvládl sám (např. u Shoptetu)
+  // Automatické zaškrtnutí Cookies u známých platforem
   useEffect(() => {
-    if (botData?.platform.isShoptet && botData.cookies.shoptetHasReject) {
+    if (!botData) return;
+    
+    const autoShoptet = botData.platform.isShoptet && botData.cookies.shoptetHasReject;
+    const autoUsercentrics = botData.platform.isUsercentrics && botData.cookies.ucHasReject;
+    
+    if (autoShoptet || autoUsercentrics) {
       setManualChecks(prev => ({ ...prev, cookiesRejectBtn: true }));
     }
   }, [botData])
@@ -31,7 +36,6 @@ export default function ComplianceAuditorPage() {
   const handleScan = async () => {
     if (!url) return;
     setIsLoading(true); setError(''); setBotData(null);
-    // Reset manual checks
     setManualChecks({ cookiesRejectBtn: false, checkoutObligation: false, omnibusPricing: false });
 
     try {
@@ -64,18 +68,21 @@ export default function ComplianceAuditorPage() {
     const pointsPerPillar = 20; 
 
     // Pillar 1: Cookies
-    if (manualChecks.cookiesRejectBtn || (botData.platform.isShoptet && botData.cookies.shoptetHasReject)) score += pointsPerPillar;
+    const autoPassed = (botData.platform.isShoptet && botData.cookies.shoptetHasReject) || 
+                       (botData.platform.isUsercentrics && botData.cookies.ucHasReject);
+                       
+    if (manualChecks.cookiesRejectBtn || autoPassed) score += pointsPerPillar;
     else if (botData.cookies.hasCMP) score += (pointsPerPillar / 2);
 
-    // Pillar 2 & 3: Manuální
+    // Pillar 2 & 3
     if (manualChecks.checkoutObligation) score += pointsPerPillar;
     if (manualChecks.omnibusPricing) score += pointsPerPillar;
 
-    // Pillar 4: Impressum
+    // Pillar 4
     if (botData.legalNotice.hasVATorID && botData.legalNotice.hasEmail) score += pointsPerPillar;
     else if (botData.legalNotice.hasVATorID || botData.legalNotice.hasEmail) score += (pointsPerPillar / 2);
 
-    // Pillar 5: Terms
+    // Pillar 5
     if (botData.terms.has14DayRule) score += pointsPerPillar;
     else if (botData.terms.tcUrlFound) score += (pointsPerPillar / 2); 
 
@@ -92,7 +99,7 @@ export default function ComplianceAuditorPage() {
           <h1 className="text-4xl font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-indigo-400 to-purple-400 mb-2">
             EU Compliance Auditor
           </h1>
-          <p className="text-slate-400">Automatizovaný audit s chytrou detekcí e-commerce platforem.</p>
+          <p className="text-slate-400">Automatizovaný audit s chytrou detekcí e-commerce platforem a CMP nástrojů.</p>
         </div>
 
         <div className="flex gap-4 mb-10">
@@ -120,11 +127,18 @@ export default function ComplianceAuditorPage() {
             <div className="mb-8 p-8 rounded-2xl border flex items-center justify-between shadow-2xl bg-slate-900 border-slate-800">
               <div>
                 <h2 className="text-2xl font-bold text-white">Celkové Compliance Skóre</h2>
-                {botData.platform.isShoptet && (
-                  <span className="inline-block mt-2 px-3 py-1 bg-green-900/50 text-green-400 text-xs font-bold rounded border border-green-800">
-                    🟢 Detekována platforma Shoptet
-                  </span>
-                )}
+                <div className="flex gap-2 mt-2">
+                    {botData.platform.isShoptet && (
+                      <span className="px-3 py-1 bg-green-900/50 text-green-400 text-xs font-bold rounded border border-green-800">
+                        🟢 Platforma: Shoptet
+                      </span>
+                    )}
+                    {botData.platform.isUsercentrics && (
+                      <span className="px-3 py-1 bg-blue-900/50 text-blue-400 text-xs font-bold rounded border border-blue-800">
+                        🛡️ CMP: Usercentrics
+                      </span>
+                    )}
+                </div>
               </div>
               <div className={`text-6xl font-black ${currentScore >= 80 ? 'text-emerald-400' : currentScore >= 50 ? 'text-amber-400' : 'text-rose-400'}`}>
                 {currentScore}%
@@ -156,7 +170,7 @@ export default function ComplianceAuditorPage() {
               <div className="space-y-6">
                 <h3 className="text-xl font-bold text-purple-400 flex items-center gap-2"><span>🧑‍⚖️</span> Expertní ověření</h3>
                 
-                <label className={`flex items-start gap-4 p-6 rounded-xl border transition-colors cursor-pointer ${botData.platform.isShoptet && botData.cookies.shoptetHasReject ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-slate-900 border-slate-800 hover:bg-slate-800/50'}`}>
+                <label className={`flex items-start gap-4 p-6 rounded-xl border transition-colors cursor-pointer ${(botData.platform.isShoptet && botData.cookies.shoptetHasReject) || (botData.platform.isUsercentrics && botData.cookies.ucHasReject) ? 'bg-emerald-950/20 border-emerald-900/50' : 'bg-slate-900 border-slate-800 hover:bg-slate-800/50'}`}>
                   <div className="pt-1">
                     <input type="checkbox" className="w-5 h-5 rounded border-slate-600 text-purple-600 focus:ring-purple-500 bg-slate-950" checked={manualChecks.cookiesRejectBtn} onChange={() => toggleCheck('cookiesRejectBtn')} />
                   </div>
@@ -164,7 +178,11 @@ export default function ComplianceAuditorPage() {
                     <h4 className="font-bold text-white mb-1">Pillar 1: Cookie Opt-Out</h4>
                     {botData.platform.isShoptet ? (
                       <p className="text-sm text-emerald-400 font-bold">
-                        {botData.cookies.shoptetHasReject ? '✅ Shoptet nativně obsahuje tlačítko Odmítnout.' : '❌ Shoptet lišta nalezena, ale chybí tlačítko Odmítnout (musí se zapnout v adminu).'}
+                        {botData.cookies.shoptetHasReject ? '✅ Shoptet nativně obsahuje tlačítko Odmítnout.' : '❌ Shoptet lišta nalezena, ale chybí tlačítko Odmítnout.'}
+                      </p>
+                    ) : botData.platform.isUsercentrics ? (
+                       <p className="text-sm text-blue-400 font-bold">
+                        {botData.cookies.ucHasReject ? '✅ Profi CMP (Usercentrics) obsahuje tlačítko Odmítnout.' : '❌ Usercentrics nalezeno, ale tlačítko k zamítnutí chybí.'}
                       </p>
                     ) : (
                       <p className="text-sm text-slate-400">Obsahuje Cookie lišta stejně jasné tlačítko "Odmítnout vše"?</p>
