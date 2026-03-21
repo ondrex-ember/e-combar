@@ -1,19 +1,24 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, useEffect, Suspense } from 'react';
+import { useSearchParams } from 'next/navigation';
 import FeedUploader from './components/FeedUploader';
 import HealthDashboard from './components/HealthDashboard';
 import { FeedParser } from './lib/feedParser';
 import { FeedAnalyzer } from './lib/feedAnalyzer';
 import { ProductFeedItem, FeedHealthReport, ProductDistribution, TitleAnalysis } from './lib/feedTypes';
 
-export default function FeedAnalyzerPage() {
+// Vytvoříme vnitřní komponentu, která má přístup k URL parametrům
+function AnalyzerContent() {
   const [products, setProducts] = useState<ProductFeedItem[]>([]);
   const [health, setHealth] = useState<FeedHealthReport | null>(null);
   const [distribution, setDistribution] = useState<ProductDistribution | null>(null);
   const [titleAnalysis, setTitleAnalysis] = useState<TitleAnalysis | null>(null);
   const [isProcessing, setIsProcessing] = useState(false);
   const [error, setError] = useState<string>('');
+
+  const searchParams = useSearchParams();
+  const urlFromQuery = searchParams.get('url');
 
   const handleFileSelect = async (input: File | string) => {
     setError('');
@@ -24,7 +29,6 @@ export default function FeedAnalyzerPage() {
     setTitleAnalysis(null);
 
     try {
-      // Parse feed
       const parser = new FeedParser();
       const parsedProducts = await parser.parse(input);
       
@@ -32,10 +36,8 @@ export default function FeedAnalyzerPage() {
         throw new Error('No products found in feed');
       }
 
-      console.log(`Successfully parsed ${parsedProducts.length} products`);
       setProducts(parsedProducts);
 
-      // Analyze feed
       const analyzer = new FeedAnalyzer();
       const healthReport = analyzer.analyze(parsedProducts);
       const dist = analyzer.analyzeDistribution(parsedProducts);
@@ -45,11 +47,6 @@ export default function FeedAnalyzerPage() {
       setDistribution(dist);
       setTitleAnalysis(titles);
 
-      console.log('Analysis complete', {
-        score: healthReport.overview.overallScore,
-        recommendations: healthReport.recommendations.length,
-      });
-
     } catch (err: any) {
       console.error('Error processing feed:', err);
       setError(err.message || 'Failed to process feed');
@@ -58,9 +55,16 @@ export default function FeedAnalyzerPage() {
     }
   };
 
+  // 🕵️‍♂️ AUTO-DETEKCE URL Z ADMINU
+  useEffect(() => {
+    if (urlFromQuery && !isProcessing && !health) {
+      console.log("Detekováno URL z adminu, spouštím analýzu:", urlFromQuery);
+      handleFileSelect(urlFromQuery);
+    }
+  }, [urlFromQuery]);
+
   return (
-    <div className="min-h-screen bg-gradient-to-br from-slate-950 via-slate-900 to-slate-950 p-8">
-      <div className="max-w-7xl mx-auto space-y-8">
+    <>
         {/* Header */}
         <div className="text-center mb-12">
           <h1 className="text-5xl font-black text-white mb-4 bg-gradient-to-r from-blue-400 to-purple-400 bg-clip-text text-transparent">
@@ -71,8 +75,12 @@ export default function FeedAnalyzerPage() {
           </p>
         </div>
 
-        {/* Uploader */}
-        <FeedUploader onFileSelect={handleFileSelect} isProcessing={isProcessing} />
+        {/* Uploader - předáme mu urlFromQuery, aby věděl, co má v poli zobrazit */}
+        <FeedUploader 
+          onFileSelect={handleFileSelect} 
+          isProcessing={isProcessing} 
+          initialUrl={urlFromQuery || ''} 
+        />
 
         {/* Error Message */}
         {error && (
