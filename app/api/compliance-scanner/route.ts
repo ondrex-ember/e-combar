@@ -23,15 +23,30 @@ export async function POST(request: Request) {
       signal: AbortSignal.timeout(10000)
     });
 
+    // OCHRANA PŘED ANTI-BOT SYSTÉMY (Cloudflare, WAF)
+    if (response.status === 403 || response.status === 503 || response.status === 401) {
+      console.log(`🛡️ Anti-bot protection detected at ${url} (Status: ${response.status})`);
+      return NextResponse.json({
+        success: true,
+        data: {
+          scannedUrl: url,
+          isProtected: true, // Speciální vlajka pro náš frontend
+          platform: { isShoptet: false, isUsercentrics: false, isUpgates: false, isWooCommerce: false },
+          cookies: { hasCMP: false, detectedPlatforms: [], shoptetHasReject: false, ucHasReject: false, upgatesHasReject: false, wooHasReject: false },
+          legalNotice: { hasVATorID: false, hasEmail: false, impressumUrlFound: null },
+          terms: { tcUrlFound: null, has14DayRule: false }
+        }
+      });
+    }
+
     if (!response.ok) {
-      throw new Error(`Failed to fetch website. HTTP Status: ${response.status}`);
+      throw new Error(`Nepodařilo se načíst web. HTTP Status: ${response.status}`);
     }
 
     const html = await response.text();
     const lowerHtml = html.toLowerCase();
 
     // --- PILLAR 1: COOKIES (CMP & PLATFORM DETECTION) ---
-    // Profi platformy a časté WordPress pluginy
     const cmps = ['cookiebot', 'onetrust', 'cookieyes', 'didomi', 'usercentrics', 'klaro', 'tarteaucitron', 'complianz', 'cookie-notice'];
     const foundCMPs = cmps.filter(cmp => lowerHtml.includes(cmp));
     
@@ -71,7 +86,6 @@ export async function POST(request: Request) {
                           html.includes('wccom-privacy-banner');
     let wooHasReject = false;
     if (isWooCommerce) {
-        // Hledáme standardní WordPress/Woo odmítací tlačítka v lištách
         wooHasReject = html.includes('Reject all') || 
                        html.includes('Odmítnout vše') || 
                        html.includes('Nesouhlasím') ||
@@ -112,6 +126,7 @@ export async function POST(request: Request) {
       success: true,
       data: {
         scannedUrl: url,
+        isProtected: false,
         platform: {
           isShoptet: isShoptet,
           isUsercentrics: isUsercentrics,
