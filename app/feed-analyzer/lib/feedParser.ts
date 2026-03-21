@@ -9,55 +9,51 @@ export class FeedParser {
     const items = Array.from(xmlDoc.querySelectorAll('item, entry, product, SHOPITEM, offer'));
 
     return items.map(item => {
-      // Speciální logika pro dostupnost (Heureka používá čísla, Google text)
-      const rawAvailability = this.getMultiValue(item, ['DELIVERY_DATE', 'g:availability', 'availability', 'avail', 'stock_status']);
+      const rawAvailability = this.getMultiValue(item, ['DELIVERY_DATE', 'g:availability', 'availability', 'avail']);
       
       return {
+        // Core identifikátory podľa tvojho interface
         id: this.getMultiValue(item, ['ITEM_ID', 'g:id', 'id', 'id_product']),
-        title: this.getMultiValue(item, ['PRODUCTNAME', 'PRODUCT', 'g:title', 'title', 'name', 'productname']),
-        description: this.getMultiValue(item, ['DESCRIPTION', 'g:description', 'description', 'desc', 'summary']),
+        title: this.getMultiValue(item, ['PRODUCTNAME', 'PRODUCT', 'g:title', 'title', 'name']),
+        description: this.getMultiValue(item, ['DESCRIPTION', 'g:description', 'description', 'desc']),
         link: this.getMultiValue(item, ['URL', 'g:link', 'link', 'url']),
-        image_link: this.getMultiValue(item, ['IMGURL', 'g:image_link', 'image_link', 'image', 'imageurl', 'img_url']),
-        price: this.getMultiValue(item, ['PRICE_VAT', 'PRICE', 'g:price', 'price', 'brutto_price']),
-        brand: this.getMultiValue(item, ['MANUFACTURER', 'g:brand', 'brand', 'producer', 'manufacturer']),
-        category: this.getMultiValue(item, ['CATEGORYTEXT', 'g:google_product_category', 'category', 'cat', 'type']),
-        ean: this.getMultiValue(item, ['EAN', 'g:gtin', 'gtin', 'ean_code']),
+        image_link: this.getMultiValue(item, ['IMGURL', 'g:image_link', 'image_link', 'image']),
         
-        // Tady doplňujeme chybějící pole, které TypeScript vyžadoval:
-        availability: this.formatAvailability(rawAvailability)
+        // Cena a dostupnosť
+        price: this.getMultiValue(item, ['PRICE_VAT', 'PRICE', 'g:price', 'price']),
+        availability: this.formatAvailability(rawAvailability) as any,
+        
+        // Kategorizácia - tu som opravil názvy na gtin a google_product_category
+        brand: this.getMultiValue(item, ['MANUFACTURER', 'g:brand', 'brand', 'producer']),
+        gtin: this.getMultiValue(item, ['EAN', 'g:gtin', 'gtin', 'ean_code']),
+        mpn: this.getMultiValue(item, ['PRODUCTNO', 'g:mpn', 'mpn']),
+        google_product_category: this.getMultiValue(item, ['CATEGORYTEXT', 'g:google_product_category', 'category']),
+        
+        // Voliteľné atribúty
+        color: this.getMultiValue(item, ['g:color', 'color', 'kolor']),
+        size: this.getMultiValue(item, ['g:size', 'size', 'rozmiar']),
       };
     });
   }
 
-  /**
-   * Pomocná metoda pro sjednocení formátu dostupnosti
-   */
   private formatAvailability(val: string): string {
-    if (!val) return 'unknown';
-    // Pokud je to Heureka "0", znamená to skladem
-    if (val === '0') return 'in stock';
-    // Pokud je to číslo > 0, je to počet dní
-    if (!isNaN(Number(val))) return `delivery in ${val} days`;
-    return val.toLowerCase();
+    const v = val.toLowerCase();
+    if (v === '0' || v.includes('in stock') || v.includes('skladom')) return 'in stock';
+    if (v.includes('out of stock') || v.includes('vypredané')) return 'out of stock';
+    if (v.includes('preorder')) return 'preorder';
+    return ''; // Vráti prázdny reťazec podľa interface
   }
 
   private async fetchFeed(url: string): Promise<string> {
-    try {
-      const response = await fetch(url);
-      if (!response.ok) throw new Error('Nebyl možný přístup k URL feedu.');
-      return await response.text();
-    } catch (error) {
-      console.error('Chyba při stahování feedu:', error);
-      throw new Error('Nepodařilo se stáhnout XML z URL. Možná ochrana serveru (CORS).');
-    }
+    const response = await fetch(url);
+    if (!response.ok) throw new Error('Nebyl možný přístup k URL feedu.');
+    return await response.text();
   }
 
   private getMultiValue(parent: Element, selectors: string[]): string {
     for (const selector of selectors) {
       const element = parent.getElementsByTagName(selector)[0] || parent.querySelector(selector);
-      if (element && element.textContent) {
-        return element.textContent.trim();
-      }
+      if (element && element.textContent) return element.textContent.trim();
     }
     return '';
   }
