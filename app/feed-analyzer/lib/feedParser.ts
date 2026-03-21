@@ -8,28 +8,58 @@ export class FeedParser {
   /**
    * Main parsing entry point
    */
-  async parse(input: File | string): Promise<ProductFeedItem[]> {
-    const format = await this.detectFormat(input);
-    console.log('🔍 Detected format:', format);
-    
-    try {
-      switch (format) {
-        case 'xml':
-          return this.parseXML(input);
-        case 'csv':
-          return this.parseCSV(input, ',');
-        case 'tsv':
-          return this.parseCSV(input, '\t');
-        case 'json':
-          return this.parseJSON(input);
-        default:
-          throw new Error(`Unsupported format: ${format}`);
-      }
-    } catch (error: any) {
-      console.error('❌ Parse error:', error);
-      throw error;
+async parse(input: File | string): Promise<ProductFeedItem[]> {
+  const xmlText = typeof input === 'string' ? await this.fetchFeed(input) : await input.text();
+  const parser = new DOMParser();
+  const xmlDoc = parser.parseFromString(xmlText, 'text/xml');
+
+  // Hledáme všechny možné kontejnery produktů napříč trhy
+  // SHOPITEM (CZ/SK), offer (PL/Ceneo), item (Google/DE/FB), entry (Atom)
+  const items = Array.from(xmlDoc.querySelectorAll('item, entry, product, SHOPITEM, offer'));
+
+  return items.map(item => {
+    return {
+      // ID: Hledáme ITEM_ID (CZ), id (Global), id (PL)
+      id: this.getMultiValue(item, ['ITEM_ID', 'g:id', 'id', 'id_product']),
+
+      // NÁZEV: PRODUCTNAME (CZ), title (Google), name (PL/Ceneo), productname (DE)
+      title: this.getMultiValue(item, ['PRODUCTNAME', 'PRODUCT', 'g:title', 'title', 'name', 'productname']),
+
+      // POPIS: DESCRIPTION (CZ), g:description (Google), desc (PL), description
+      description: this.getMultiValue(item, ['DESCRIPTION', 'g:description', 'description', 'desc', 'summary']),
+
+      // LINK: URL (CZ), g:link (Google), url (PL), link (DE)
+      link: this.getMultiValue(item, ['URL', 'g:link', 'link', 'url']),
+
+      // OBRÁZEK: IMGURL (CZ), g:image_link (Google), image (PL), image_link, imageurl
+      image_link: this.getMultiValue(item, ['IMGURL', 'g:image_link', 'image_link', 'image', 'imageurl', 'img_url']),
+
+      // CENA: PRICE_VAT (CZ), g:price (Google), price (PL/DE)
+      price: this.getMultiValue(item, ['PRICE_VAT', 'PRICE', 'g:price', 'price', 'brutto_price']),
+
+      // ZNAČKA: MANUFACTURER (CZ), g:brand (Google), producer (PL), brand
+      brand: this.getMultiValue(item, ['MANUFACTURER', 'g:brand', 'brand', 'producer', 'manufacturer']),
+
+      // KATEGORIE: CATEGORYTEXT (CZ), g:google_product_category, category, cat
+      category: this.getMultiValue(item, ['CATEGORYTEXT', 'g:google_product_category', 'category', 'cat', 'type']),
+
+      // EAN: Speciálně pro evropské trhy (EAN, g:gtin)
+      ean: this.getMultiValue(item, ['EAN', 'g:gtin', 'gtin', 'ean_code'])
+    };
+  });
+}
+
+// Pomocná metoda pro prohledání více možných tagů
+private getMultiValue(parent: Element, selectors: string[]): string {
+  for (const selector of selectors) {
+    // Zkusíme najít tag (podporuje i namespace jako g:title)
+    const element = parent.getElementsByTagName(selector)[0] || parent.querySelector(selector);
+    if (element && element.textContent) {
+      return element.textContent.trim();
     }
   }
+  return '';
+}
 
   /**
    * Detect feed format from file or URL
