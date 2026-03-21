@@ -33,18 +33,32 @@ export async function POST(request: Request) {
     // --- PILLAR 1: COOKIES (CMP & PLATFORM DETECTION) ---
     const cmps = ['cookiebot', 'onetrust', 'cookieyes', 'didomi', 'usercentrics', 'klaro', 'tarteaucitron', 'complianz'];
     const foundCMPs = cmps.filter(cmp => lowerHtml.includes(cmp));
-    let hasProfessionalCMP = foundCMPs.length > 0;
-
+    
     // SHOPTET SPECIFIC DETECTION
     const isShoptet = lowerHtml.includes('shoptet') || html.includes('js-siteCookies');
     let shoptetHasReject = false;
     
     if (isShoptet) {
-      // Zkoumáme, jestli má Shoptetí lišta tlačítko pro odmítnutí
       shoptetHasReject = html.includes('data-testid="buttonCookiesReject"') || 
                          html.includes('value="reject"') || 
                          html.includes('Odmítnout');
     }
+
+    // USERCENTRICS SPECIFIC DETECTION
+    const isUsercentrics = lowerHtml.includes('usercentrics') || html.includes('data-testid="uc-container"') || html.includes('id="uc-center-container"');
+    if (isUsercentrics && !foundCMPs.includes('usercentrics')) {
+        foundCMPs.push('usercentrics');
+    }
+    
+    let ucHasReject = false;
+    if (isUsercentrics) {
+        // Usercentrics standardně používá uc-deny-all-button, nebo hledáme text Odmítnout v okolí
+        ucHasReject = html.includes('data-testid="uc-deny-all-button"') || 
+                      html.includes('id="uc-btn-deny-banner"') ||
+                      (html.includes('uc-container') && html.includes('Odmítnout'));
+    }
+
+    let hasProfessionalCMP = foundCMPs.length > 0 || isUsercentrics;
 
     // --- PILLAR 4: LEGAL NOTICE / IMPRESSUM ---
     const hasVAT = /CZ\d{8,10}|SK\d{10}|DE\d{9}|ATU\d{8}|PL\d{10}|IČO|DIČ|VAT|USt-IdNr/i.test(html);
@@ -79,12 +93,14 @@ export async function POST(request: Request) {
       data: {
         scannedUrl: url,
         platform: {
-          isShoptet: isShoptet
+          isShoptet: isShoptet,
+          isUsercentrics: isUsercentrics
         },
         cookies: {
           hasCMP: hasProfessionalCMP,
           detectedPlatforms: foundCMPs,
-          shoptetHasReject: shoptetHasReject
+          shoptetHasReject: shoptetHasReject,
+          ucHasReject: ucHasReject
         },
         legalNotice: {
           hasVATorID: hasVAT,
