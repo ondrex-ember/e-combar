@@ -1,18 +1,17 @@
 import { ProductFeedItem } from './feedTypes';
 
 export class FeedParser {
-  /**
-   * Hlavní metoda pro zpracování feedu (z File nebo URL)
-   */
   async parse(input: File | string): Promise<ProductFeedItem[]> {
     const xmlText = typeof input === 'string' ? await this.fetchFeed(input) : await input.text();
     const parser = new DOMParser();
     const xmlDoc = parser.parseFromString(xmlText, 'text/xml');
 
-    // Hledáme kontejnery produktů: SHOPITEM (CZ/SK), offer (PL), item (Google/DE), entry (Atom)
     const items = Array.from(xmlDoc.querySelectorAll('item, entry, product, SHOPITEM, offer'));
 
     return items.map(item => {
+      // Speciální logika pro dostupnost (Heureka používá čísla, Google text)
+      const rawAvailability = this.getMultiValue(item, ['DELIVERY_DATE', 'g:availability', 'availability', 'avail', 'stock_status']);
+      
       return {
         id: this.getMultiValue(item, ['ITEM_ID', 'g:id', 'id', 'id_product']),
         title: this.getMultiValue(item, ['PRODUCTNAME', 'PRODUCT', 'g:title', 'title', 'name', 'productname']),
@@ -22,18 +21,28 @@ export class FeedParser {
         price: this.getMultiValue(item, ['PRICE_VAT', 'PRICE', 'g:price', 'price', 'brutto_price']),
         brand: this.getMultiValue(item, ['MANUFACTURER', 'g:brand', 'brand', 'producer', 'manufacturer']),
         category: this.getMultiValue(item, ['CATEGORYTEXT', 'g:google_product_category', 'category', 'cat', 'type']),
-        ean: this.getMultiValue(item, ['EAN', 'g:gtin', 'gtin', 'ean_code'])
+        ean: this.getMultiValue(item, ['EAN', 'g:gtin', 'gtin', 'ean_code']),
+        
+        // Tady doplňujeme chybějící pole, které TypeScript vyžadoval:
+        availability: this.formatAvailability(rawAvailability)
       };
     });
   }
 
   /**
-   * Pomocná metoda pro stažení feedu z URL (řešíme přes proxy, abychom se vyhnuli CORS)
+   * Pomocná metoda pro sjednocení formátu dostupnosti
    */
+  private formatAvailability(val: string): string {
+    if (!val) return 'unknown';
+    // Pokud je to Heureka "0", znamená to skladem
+    if (val === '0') return 'in stock';
+    // Pokud je to číslo > 0, je to počet dní
+    if (!isNaN(Number(val))) return `delivery in ${val} days`;
+    return val.toLowerCase();
+  }
+
   private async fetchFeed(url: string): Promise<string> {
     try {
-      // Použijeme tvou existující API routu pro stažení, pokud ji máš, 
-      // nebo prostý fetch (pokud server cíle dovoluje CORS)
       const response = await fetch(url);
       if (!response.ok) throw new Error('Nebyl možný přístup k URL feedu.');
       return await response.text();
@@ -43,12 +52,8 @@ export class FeedParser {
     }
   }
 
-  /**
-   * Pomocná metoda pro prohledání více možných tagů (aliasy)
-   */
   private getMultiValue(parent: Element, selectors: string[]): string {
     for (const selector of selectors) {
-      // Zkusíme najít tag (podporuje i namespace jako g:title)
       const element = parent.getElementsByTagName(selector)[0] || parent.querySelector(selector);
       if (element && element.textContent) {
         return element.textContent.trim();
