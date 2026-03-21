@@ -39,11 +39,22 @@ export class FeedParser {
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
         try {
-          const response = await fetch(input);
+          // Use API proxy to avoid CORS issues
+          const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
+          console.log('🌐 Fetching via proxy:', proxyUrl);
+          
+          const response = await fetch(proxyUrl);
+          
+          if (!response.ok) {
+            const errorData = await response.json().catch(() => ({}));
+            throw new Error(errorData.error || `HTTP ${response.status}`);
+          }
+          
           const text = await response.text();
           return this.detectFormatFromContent(text, input);
-        } catch (error) {
-          throw new Error('Failed to fetch URL: ' + error);
+        } catch (error: any) {
+          console.error('❌ Proxy fetch failed:', error);
+          throw new Error('Failed to fetch URL: ' + error.message);
         }
       }
       return this.detectFormatFromContent(input, '');
@@ -96,8 +107,15 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
-        console.log('🌐 Fetching URL...');
-        const response = await fetch(input);
+        console.log('🌐 Fetching XML via proxy...');
+        const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
+        const response = await fetch(proxyUrl);
+        
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || `HTTP ${response.status}`);
+        }
+        
         xmlText = await response.text();
       } else {
         xmlText = input;
@@ -305,8 +323,15 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
-        console.log('🌐 Fetching CSV URL...');
-        const response = await fetch(input);
+        console.log('🌐 Fetching CSV via proxy...');
+        const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
+        const response = await fetch(proxyUrl);
+        
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || `HTTP ${response.status}`);
+        }
+        
         csvText = await response.text();
       } else {
         csvText = input;
@@ -421,8 +446,15 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
-        console.log('🌐 Fetching JSON URL...');
-        const response = await fetch(input);
+        console.log('🌐 Fetching JSON via proxy...');
+        const proxyUrl = `/api/feed-proxy?url=${encodeURIComponent(input)}`;
+        const response = await fetch(proxyUrl);
+        
+        if (!response.ok) {
+          const errorData = await response.json().catch(() => ({}));
+          throw new Error(errorData.error || `HTTP ${response.status}`);
+        }
+        
         jsonText = await response.text();
       } else {
         jsonText = input;
