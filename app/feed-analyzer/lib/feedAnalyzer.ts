@@ -415,12 +415,19 @@ export class FeedAnalyzer {
   /**
    * Analyze title optimization
    */
-  analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
-    const lengths = products.map(p => p.title.length);
-    const averageLength = lengths.reduce((a, b) => a + b, 0) / lengths.length;
+analyzeTitles(products: ProductFeedItem[]): TitleAnalysis {
+    // Filtrujeme jen reálné titulky, aby nám nuly nekazily průměr!
+    const validLengths = products
+      .map(p => p.title?.trim().length || 0)
+      .filter(len => len > 0);
+      
+    const averageLength = validLengths.length > 0 
+      ? validLengths.reduce((a, b) => a + b, 0) / validLengths.length 
+      : 0;
 
     const lengthRanges = [
-      { range: '0-30', min: 0, max: 30 },
+      { range: 'Chybí (0)', min: 0, max: 1 }, // Nová kategorie pro chybějící
+      { range: '1-30 (Krátké)', min: 1, max: 30 },
       { range: '30-50', min: 30, max: 50 },
       { range: '50-70', min: 50, max: 70 },
       { range: '70-100', min: 70, max: 100 },
@@ -430,7 +437,10 @@ export class FeedAnalyzer {
 
     const lengthDistribution = lengthRanges.map(({ range, min, max }) => ({
       range,
-      count: products.filter(p => p.title.length >= min && p.title.length < max).length,
+      count: products.filter(p => {
+        const len = p.title?.trim().length || 0;
+        return len >= min && len < max;
+      }).length,
     }));
 
     const patterns = {
@@ -442,13 +452,10 @@ export class FeedAnalyzer {
 
     const suggestions: string[] = [];
     if (patterns.withBrand < products.length * 0.7) {
-      suggestions.push(`Add brand to ${products.length - patterns.withBrand} titles`);
+      suggestions.push(`Přidejte značku (Brand) do ${products.length - patterns.withBrand} titulků.`);
     }
-    if (patterns.withColor < products.length * 0.3) {
-      suggestions.push(`Add color to ${products.length - patterns.withColor} titles (for apparel)`);
-    }
-    if (averageLength < 50) {
-      suggestions.push('Average title length is low - expand with more details');
+    if (averageLength > 0 && averageLength < 40) {
+      suggestions.push('Průměrná délka titulku je velmi nízká. Rozšiřte je o barvu, velikost nebo materiál.');
     }
 
     return {
@@ -458,4 +465,3 @@ export class FeedAnalyzer {
       suggestions,
     };
   }
-}
