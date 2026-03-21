@@ -1,5 +1,5 @@
 // ============================================
-// FEED PARSER - Core parsing logic
+// FEED PARSER - Enhanced version with debugging
 // ============================================
 
 import { ProductFeedItem, FeedFormat } from './feedTypes';
@@ -10,19 +10,24 @@ export class FeedParser {
    */
   async parse(input: File | string): Promise<ProductFeedItem[]> {
     const format = await this.detectFormat(input);
-    console.log('Detected format:', format);
+    console.log('🔍 Detected format:', format);
     
-    switch (format) {
-      case 'xml':
-        return this.parseXML(input);
-      case 'csv':
-        return this.parseCSV(input, ',');
-      case 'tsv':
-        return this.parseCSV(input, '\t');
-      case 'json':
-        return this.parseJSON(input);
-      default:
-        throw new Error(`Unsupported format: ${format}`);
+    try {
+      switch (format) {
+        case 'xml':
+          return this.parseXML(input);
+        case 'csv':
+          return this.parseCSV(input, ',');
+        case 'tsv':
+          return this.parseCSV(input, '\t');
+        case 'json':
+          return this.parseJSON(input);
+        default:
+          throw new Error(`Unsupported format: ${format}`);
+      }
+    } catch (error: any) {
+      console.error('❌ Parse error:', error);
+      throw error;
     }
   }
 
@@ -33,16 +38,21 @@ export class FeedParser {
     // URL input
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
-        // Fetch and detect from content
-        const response = await fetch(input);
-        const text = await response.text();
-        return this.detectFormatFromContent(text, input);
+        try {
+          const response = await fetch(input);
+          const text = await response.text();
+          return this.detectFormatFromContent(text, input);
+        } catch (error) {
+          throw new Error('Failed to fetch URL: ' + error);
+        }
       }
       return this.detectFormatFromContent(input, '');
     }
     
     // File input
     const filename = input.name.toLowerCase();
+    console.log('📁 Filename:', filename);
+    
     if (filename.endsWith('.xml')) return 'xml';
     if (filename.endsWith('.csv')) return 'csv';
     if (filename.endsWith('.tsv') || filename.endsWith('.txt')) return 'tsv';
@@ -86,14 +96,19 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
+        console.log('🌐 Fetching URL...');
         const response = await fetch(input);
         xmlText = await response.text();
       } else {
         xmlText = input;
       }
     } else {
+      console.log('📄 Reading file...');
       xmlText = await input.text();
     }
+    
+    console.log('📊 XML Text length:', xmlText.length, 'characters');
+    console.log('🔍 XML Preview (first 300 chars):', xmlText.substring(0, 300));
     
     const parser = new DOMParser();
     const doc = parser.parseFromString(xmlText, 'text/xml');
@@ -101,33 +116,97 @@ export class FeedParser {
     // Check for parsing errors
     const parserError = doc.querySelector('parsererror');
     if (parserError) {
+      console.error('❌ XML Parser Error:', parserError.textContent);
       throw new Error('XML parsing error: ' + parserError.textContent);
     }
     
-    // Support both <item> (RSS) and <entry> (Atom) formats
-    const items = doc.querySelectorAll('item, entry');
-    const products: ProductFeedItem[] = [];
+    // Try multiple selectors for items
+    let items = doc.querySelectorAll('item');
+    console.log('🔍 Found <item> elements:', items.length);
     
-    items.forEach((item) => {
+    if (items.length === 0) {
+      items = doc.querySelectorAll('entry');
+      console.log('🔍 Found <entry> elements:', items.length);
+    }
+    
+    if (items.length === 0) {
+      items = doc.querySelectorAll('product');
+      console.log('🔍 Found <product> elements:', items.length);
+    }
+    
+    if (items.length === 0) {
+      console.error('❌ No items found! XML structure:', doc.documentElement?.outerHTML?.substring(0, 500));
+      
+      // Try to find ANY elements with common product attributes
+      const possibleItems = doc.querySelectorAll('[id], [title], [name]');
+      console.log('🔍 Found elements with id/title/name:', possibleItems.length);
+      
+      if (possibleItems.length === 0) {
+        throw new Error('No product items found in XML. Expected <item>, <entry>, or <product> elements.');
+      }
+    }
+    
+    const products: ProductFeedItem[] = [];
+    console.log('🔄 Processing', items.length, 'items...');
+    
+    items.forEach((item, index) => {
       try {
+        // Debug first item
+        if (index === 0) {
+          console.log('🔍 First item structure:', item.outerHTML?.substring(0, 500));
+        }
+        
         const product: ProductFeedItem = {
-          id: this.getXMLValue(item, 'g:id') || this.getXMLValue(item, 'id') || '',
-          title: this.getXMLValue(item, 'g:title') || this.getXMLValue(item, 'title') || '',
-          description: this.getXMLValue(item, 'g:description') || this.getXMLValue(item, 'description') || this.getXMLValue(item, 'summary') || '',
-          link: this.getXMLValue(item, 'g:link') || this.getXMLValue(item, 'link') || '',
-          image_link: this.getXMLValue(item, 'g:image_link') || this.getXMLValue(item, 'image_link') || '',
-          price: this.getXMLValue(item, 'g:price') || this.getXMLValue(item, 'price') || '',
-          availability: this.normalizeAvailability(this.getXMLValue(item, 'g:availability') || this.getXMLValue(item, 'availability') || ''),
-          brand: this.getXMLValue(item, 'g:brand'),
-          gtin: this.getXMLValue(item, 'g:gtin') || this.getXMLValue(item, 'gtin'),
+          // Try multiple ways to get ID
+          id: this.getXMLValue(item, 'g:id') || 
+              this.getXMLValue(item, 'id') || 
+              this.getXMLAttribute(item, 'id') ||
+              `product-${index}`,
+              
+          // Try multiple ways to get title
+          title: this.getXMLValue(item, 'g:title') || 
+                 this.getXMLValue(item, 'title') ||
+                 this.getXMLValue(item, 'name') ||
+                 '',
+                 
+          description: this.getXMLValue(item, 'g:description') || 
+                      this.getXMLValue(item, 'description') || 
+                      this.getXMLValue(item, 'summary') ||
+                      this.getXMLValue(item, 'content') ||
+                      '',
+                      
+          link: this.getXMLValue(item, 'g:link') || 
+                this.getXMLValue(item, 'link') ||
+                this.getXMLAttribute(item.querySelector('link'), 'href') ||
+                '',
+                
+          image_link: this.getXMLValue(item, 'g:image_link') || 
+                      this.getXMLValue(item, 'image_link') ||
+                      this.getXMLValue(item, 'image') ||
+                      this.getXMLValue(item, 'imageUrl') ||
+                      '',
+                      
+          price: this.getXMLValue(item, 'g:price') || 
+                 this.getXMLValue(item, 'price') ||
+                 '',
+                 
+          availability: this.normalizeAvailability(
+            this.getXMLValue(item, 'g:availability') || 
+            this.getXMLValue(item, 'availability') ||
+            this.getXMLValue(item, 'stock_status') ||
+            ''
+          ),
+          
+          brand: this.getXMLValue(item, 'g:brand') || this.getXMLValue(item, 'brand'),
+          gtin: this.getXMLValue(item, 'g:gtin') || this.getXMLValue(item, 'gtin') || this.getXMLValue(item, 'ean'),
           mpn: this.getXMLValue(item, 'g:mpn') || this.getXMLValue(item, 'mpn'),
-          product_type: this.getXMLValue(item, 'g:product_type'),
+          product_type: this.getXMLValue(item, 'g:product_type') || this.getXMLValue(item, 'product_type'),
           google_product_category: this.getXMLValue(item, 'g:google_product_category'),
           condition: this.getXMLValue(item, 'g:condition') as any,
-          color: this.getXMLValue(item, 'g:color'),
+          color: this.getXMLValue(item, 'g:color') || this.getXMLValue(item, 'color'),
           gender: this.getXMLValue(item, 'g:gender') as any,
           material: this.getXMLValue(item, 'g:material'),
-          size: this.getXMLValue(item, 'g:size'),
+          size: this.getXMLValue(item, 'g:size') || this.getXMLValue(item, 'size'),
           item_group_id: this.getXMLValue(item, 'g:item_group_id'),
           additional_image_link: this.getXMLValue(item, 'g:additional_image_link'),
           sale_price: this.getXMLValue(item, 'g:sale_price'),
@@ -139,13 +218,28 @@ export class FeedParser {
           custom_label_4: this.getXMLValue(item, 'g:custom_label_4'),
         };
         
+        // Debug first product
+        if (index === 0) {
+          console.log('✅ First product parsed:', {
+            id: product.id,
+            title: product.title?.substring(0, 50),
+            price: product.price,
+            hasImage: !!product.image_link
+          });
+        }
+        
         products.push(product);
       } catch (error) {
-        console.error('Error parsing XML item:', error);
+        console.error(`❌ Error parsing XML item ${index}:`, error);
       }
     });
     
-    console.log(`Parsed ${products.length} products from XML`);
+    console.log('✅ Successfully parsed', products.length, 'products from XML');
+    
+    if (products.length === 0) {
+      throw new Error('Parsing completed but no valid products found. Check console for details.');
+    }
+    
     return products;
   }
 
@@ -162,10 +256,17 @@ export class FeedParser {
       element = item.querySelector(plainTag);
     }
     
-    // Try with different namespace prefixes
+    // Try case-insensitive match
     if (!element) {
-      const baseTag = tagName.split(':')[1] || tagName;
-      element = item.querySelector(`[*|${baseTag}]`);
+      const allElements = item.getElementsByTagName('*');
+      for (let i = 0; i < allElements.length; i++) {
+        const el = allElements[i];
+        if (el.localName?.toLowerCase() === tagName.toLowerCase() ||
+            el.localName?.toLowerCase() === tagName.replace('g:', '').toLowerCase()) {
+          element = el;
+          break;
+        }
+      }
     }
     
     if (!element) return '';
@@ -180,6 +281,14 @@ export class FeedParser {
   }
 
   /**
+   * Get attribute from element
+   */
+  private getXMLAttribute(element: Element | null, attrName: string): string {
+    if (!element) return '';
+    return element.getAttribute(attrName) || '';
+  }
+
+  /**
    * Parse CSV/TSV feed
    */
   private async parseCSV(input: File | string, delimiter: string): Promise<ProductFeedItem[]> {
@@ -187,14 +296,18 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
+        console.log('🌐 Fetching CSV URL...');
         const response = await fetch(input);
         csvText = await response.text();
       } else {
         csvText = input;
       }
     } else {
+      console.log('📄 Reading CSV file...');
       csvText = await input.text();
     }
+    
+    console.log('📊 CSV Text length:', csvText.length, 'characters');
     
     // Simple CSV parser (basic implementation)
     const lines = csvText.split('\n').filter(line => line.trim());
@@ -202,8 +315,12 @@ export class FeedParser {
       throw new Error('Empty CSV file');
     }
     
+    console.log('📋 Total lines:', lines.length);
+    
     // Parse header
     const headers = this.parseCSVLine(lines[0], delimiter);
+    console.log('📊 Headers found:', headers.length, '→', headers.slice(0, 10).join(', '));
+    
     const products: ProductFeedItem[] = [];
     
     // Parse rows
@@ -217,11 +334,11 @@ export class FeedParser {
         });
         
         const product: ProductFeedItem = {
-          id: row.id || row.ID || '',
-          title: row.title || row.Title || '',
+          id: row.id || row.ID || row['product id'] || `product-${i}`,
+          title: row.title || row.Title || row.name || '',
           description: row.description || row.Description || '',
-          link: row.link || row.Link || row.product_url || '',
-          image_link: row.image_link || row['image link'] || row.image_url || row.ImageLink || '',
+          link: row.link || row.Link || row.product_url || row.url || '',
+          image_link: row.image_link || row['image link'] || row.image_url || row.ImageLink || row.image || '',
           price: row.price || row.Price || '',
           availability: this.normalizeAvailability(row.availability || row.Availability || row.stock_status || ''),
           brand: row.brand || row.Brand,
@@ -244,13 +361,21 @@ export class FeedParser {
           custom_label_4: row.custom_label_4 || row['custom label 4'],
         };
         
+        if (i === 1) {
+          console.log('✅ First CSV product:', {
+            id: product.id,
+            title: product.title?.substring(0, 50),
+            price: product.price
+          });
+        }
+        
         products.push(product);
       } catch (error) {
-        console.error(`Error parsing CSV row ${i}:`, error);
+        console.error(`❌ Error parsing CSV row ${i}:`, error);
       }
     }
     
-    console.log(`Parsed ${products.length} products from CSV/TSV`);
+    console.log('✅ Successfully parsed', products.length, 'products from CSV/TSV');
     return products;
   }
 
@@ -287,14 +412,18 @@ export class FeedParser {
     
     if (typeof input === 'string') {
       if (input.startsWith('http')) {
+        console.log('🌐 Fetching JSON URL...');
         const response = await fetch(input);
         jsonText = await response.text();
       } else {
         jsonText = input;
       }
     } else {
+      console.log('📄 Reading JSON file...');
       jsonText = await input.text();
     }
+    
+    console.log('📊 JSON Text length:', jsonText.length, 'characters');
     
     const data = JSON.parse(jsonText);
     
@@ -307,12 +436,14 @@ export class FeedParser {
     } else if (data.items && Array.isArray(data.items)) {
       items = data.items;
     } else {
-      throw new Error('Unsupported JSON structure');
+      throw new Error('Unsupported JSON structure. Expected array or {products: [...]} or {items: [...]}');
     }
     
-    const products: ProductFeedItem[] = items.map((item: any) => ({
-      id: item.id || item.ID || '',
-      title: item.title || item.name || '',
+    console.log('✅ Found', items.length, 'items in JSON');
+    
+    const products: ProductFeedItem[] = items.map((item: any, index: number) => ({
+      id: item.id || item.ID || item.product_id || `product-${index}`,
+      title: item.title || item.name || item.product_name || '',
       description: item.description || item.desc || '',
       link: item.link || item.url || item.product_url || '',
       image_link: item.image_link || item.image || item.image_url || '',
@@ -338,7 +469,7 @@ export class FeedParser {
       custom_label_4: item.custom_label_4,
     }));
     
-    console.log(`Parsed ${products.length} products from JSON`);
+    console.log('✅ Successfully parsed', products.length, 'products from JSON');
     return products;
   }
 
