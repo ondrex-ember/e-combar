@@ -247,22 +247,31 @@ export class FeedParser {
    * Get value from XML element (supports namespaces)
    */
   private getXMLValue(item: Element, tagName: string): string {
-    // Try with namespace prefix (g:)
-    let element = item.querySelector(tagName);
+    let element: Element | null = null;
     
-    // Try without namespace
-    if (!element) {
-      const plainTag = tagName.replace('g:', '');
-      element = item.querySelector(plainTag);
+    // Remove g: prefix for searching
+    const plainTag = tagName.replace('g:', '');
+    
+    // Method 1: Try getElementsByTagName (works with namespaces)
+    const elements = item.getElementsByTagName(plainTag);
+    if (elements.length > 0) {
+      element = elements[0];
     }
     
-    // Try case-insensitive match
+    // Method 2: Try with namespace URI
+    if (!element) {
+      const nsElements = item.getElementsByTagNameNS('http://base.google.com/ns/1.0', plainTag);
+      if (nsElements.length > 0) {
+        element = nsElements[0];
+      }
+    }
+    
+    // Method 3: Case-insensitive search through all elements
     if (!element) {
       const allElements = item.getElementsByTagName('*');
       for (let i = 0; i < allElements.length; i++) {
         const el = allElements[i];
-        if (el.localName?.toLowerCase() === tagName.toLowerCase() ||
-            el.localName?.toLowerCase() === tagName.replace('g:', '').toLowerCase()) {
+        if (el.localName?.toLowerCase() === plainTag.toLowerCase()) {
           element = el;
           break;
         }
