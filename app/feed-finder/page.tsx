@@ -73,14 +73,14 @@ export default function FeedFinderPage() {
                 </p>
 
                 <div className="flex flex-col gap-4">
-                    <input 
+                   <input 
                         type="text" 
                         placeholder="Zadejte doménu (např. alza.cz)" 
-                        className="p-4 rounded-lg text-slate-900 border-none outline-none focus:ring-2 focus:ring-green-400"
+                        className="p-4 bg-white rounded-lg text-slate-900 border-none outline-none focus:ring-2 focus:ring-green-400 w-full"
                         value={url}
                         onChange={(e) => setUrl(e.target.value)}
                         onKeyDown={(e) => e.key === 'Enter' && runScanner()}
-                    />
+                        />
                     <button 
                         onClick={runScanner} 
                         disabled={isLoading}
