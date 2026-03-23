@@ -258,7 +258,7 @@ class DisplayCSVParser {
 // ANALYZER
 // ============================================
 
-class DisplayAdsAnalyzer {
+class DisplayAnalyzerEngine {
   analyze(ads: DisplayAdItem[], dateRange: string): DisplayAnalysisReport {
     return {
       overview: this.analyzeOverview(ads),
@@ -476,7 +476,7 @@ export default function DisplayAdsAnalyzer() {
         throw new Error('No ads found in CSV');
       }
 
-      const analyzer = new DisplayAdsAnalyzer();
+      const analyzer = new DisplayAnalyzerEngine();
       const analysisReport = analyzer.analyze(ads, dateRange);
       
       setReport(analysisReport);
