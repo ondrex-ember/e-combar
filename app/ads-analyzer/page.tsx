@@ -512,9 +512,9 @@ export default function AdsAnalyzerPage() {
           const rowDelimiter = rows[i].includes(';') ? ';' : ',';
           const cols = parseCSVLine(rows[i], rowDelimiter).map(c => c.toLowerCase().trim());
           
-          // Detects EN, CZ, DE, FR Campaign & Impressions
-          if ((cols.includes('campaign') || cols.includes('kampaň') || cols.includes('kampagne') || cols.includes('campagne')) && 
-              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení') || cols.includes('zobr.') || cols.includes('impressionen'))) {
+          // Detects EN, CZ, DE, FR, PL Campaign & Impressions
+          if ((cols.includes('campaign') || cols.includes('kampaň') || cols.includes('kampagne') || cols.includes('campagne') || cols.includes('kampania')) && 
+              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení') || cols.includes('zobr.') || cols.includes('impressionen') || cols.includes('wyświetlenia'))) {
             headerIndex = i;
             headers = cols;
             delimiter = rowDelimiter; 
@@ -529,21 +529,21 @@ export default function AdsAnalyzerPage() {
 
         if (headerIndex === -1) throw new Error("Headers missing. Please check the CSV format.");
 
-        // Universal mapping dictionary (EN + CZ + DE + FR)
+        // Universal mapping dictionary (EN + CZ + DE + FR + PL)
         const colMap = {
-          campaign: headers.findIndex(h => h === 'campaign' || h === 'kampaň' || h === 'kampagne' || h === 'campagne'),
-          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení' || h === 'zobr.' || h === 'impressionen'),
-          clicks: headers.findIndex(h => h === 'clicks' || h === 'kliknutí' || h === 'prokliky' || h === 'klicks' || h === 'clics'),
-          cost: headers.findIndex(h => h === 'cost' || h === 'cena' || h === 'kosten' || h === 'coût'),
-          conv: headers.findIndex(h => h === 'conversions' || h === 'konverze' || h === 'conv.'),
-          convValue: headers.findIndex(h => h === 'conv. value' || h === 'conversion value' || h === 'hodn. konv.' || h === 'hodnota konverze' || h === 'conv.-wert' || h === 'valeur de conv.'),
-          roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost' || h === 'hodn. konv. / cena' || h === 'conv.-wert / kosten' || h === 'valeur de conv. / coût'),
-          ctr: headers.findIndex(h => h === 'ctr' || h === 'míra prokliku (ctr)'),
-          convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate' || h === 'míra konverze' || h === 'konverzní poměr' || h === 'conv.-rate' || h === 'taux de conv.'),
-          cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc' || h === 'prům. cpc' || h === 'durchschn. cpc' || h === 'cpc moy.'),
-          currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency' || h === 'kód měny' || h === 'währungscode' || h === 'code de la devise'),
-          adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength') || h.includes('síla reklamy') || h.includes('anzeigeneffektivität') || h.includes('efficacité')),
-          finalUrl: headers.findIndex(h => h === 'final url' || h === 'final_url' || h === 'cílová url' || h === 'viditelná adresa url' || h === 'finale url' || h === 'url finale')
+          campaign: headers.findIndex(h => h === 'campaign' || h === 'kampaň' || h === 'kampagne' || h === 'campagne' || h === 'kampania'),
+          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení' || h === 'zobr.' || h === 'impressionen' || h === 'wyświetlenia'),
+          clicks: headers.findIndex(h => h === 'clicks' || h === 'kliknutí' || h === 'prokliky' || h === 'klicks' || h === 'clics' || h === 'kliknięcia' || h === 'interakcje'),
+          cost: headers.findIndex(h => h === 'cost' || h === 'cena' || h === 'kosten' || h === 'coût' || h === 'koszt'),
+          conv: headers.findIndex(h => h === 'conversions' || h === 'konverze' || h === 'conv.' || h === 'konwersje'),
+          convValue: headers.findIndex(h => h === 'conv. value' || h === 'conversion value' || h === 'hodn. konv.' || h === 'hodnota konverze' || h === 'conv.-wert' || h === 'valeur de conv.' || h === 'wartość konw.'),
+          roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost' || h === 'hodn. konv. / cena' || h === 'conv.-wert / kosten' || h === 'valeur de conv. / coût' || h === 'wartość konw. / koszt'),
+          ctr: headers.findIndex(h => h === 'ctr' || h === 'míra prokliku (ctr)' || h === 'współczynnik interakcji' || h === 'współczynnik klikalności'),
+          convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate' || h === 'míra konverze' || h === 'konverzní poměr' || h === 'conv.-rate' || h === 'taux de conv.' || h === 'współcz. konw.'),
+          cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc' || h === 'prům. cpc' || h === 'durchschn. cpc' || h === 'cpc moy.' || h === 'śr. cpc' || h === 'śr. koszt'),
+          currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency' || h === 'kód měny' || h === 'währungscode' || h === 'code de la devise' || h === 'kod waluty'),
+          adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength') || h.includes('síla reklamy') || h.includes('anzeigeneffektivität') || h.includes('efficacité') || h.includes('skuteczność reklamy')),
+          finalUrl: headers.findIndex(h => h === 'final url' || h === 'final_url' || h === 'cílová url' || h === 'viditelná adresa url' || h === 'finale url' || h === 'url finale' || h === 'końcowy url')
         }
 
         if (colMap.currencyCode !== -1) {
@@ -558,38 +558,39 @@ export default function AdsAnalyzerPage() {
         }
 
         if (colMap.campaign === -1 || colMap.impr === -1 || colMap.cost === -1) {
-          throw new Error("Missing required columns: Campaign, Impressions, or Cost. Please ensure 'Coût' is included in your export.");
+          throw new Error("Missing required columns: Campaign, Impressions, or Cost. Please ensure 'Cost/Koszty' is included in your export.");
         }
         if (colMap.clicks === -1) {
           throw new Error("Missing Clicks column - this is required for CTR calculations.");
         }
 
-        // Find Headlines (excluding position columns across EN, CZ, DE, FR)
+        // Find Headlines (excluding position columns across EN, CZ, DE, FR, PL)
         const headlineCols = headers.reduce((acc, h, idx) => {
-          if ((h.includes('headline') || h.includes('nadpis') || h.includes('anzeigentitel') || h.includes('titre')) && !h.includes('position') && !h.includes('umístění')) acc.push(idx);
+          if ((h.includes('headline') || h.includes('nadpis') || h.includes('anzeigentitel') || h.includes('titre') || h.includes('nagłówek')) && !h.includes('position') && !h.includes('umístění') && !h.includes('pozycja')) acc.push(idx);
           return acc;
         }, [] as number[]);
 
         // Map headlines to their respective position columns
         const headlinePositionMap = new Map<number, number>();
         headers.forEach((h, idx) => {
-          // Matches EN, CZ, DE, FR (e.g., "Position du titre 1")
-          const match = h.match(/(?:headline\s+(\d+)\s+position|nadpis\s+(?:č\.\s*)?(\d+):\s+umístění|anzeigentitel\s+(\d+)\s*[-–]\s*position|position du titre\s+(\d+))/i);
+          // Matches EN, CZ, DE, FR, PL (e.g., "pozycja nagłówka 1")
+          const match = h.match(/(?:headline\s+(\d+)\s+position|nadpis\s+(?:č\.\s*)?(\d+):\s+umístění|anzeigentitel\s+(\d+)\s*[-–]\s*position|position du titre\s+(\d+)|pozycja nagłówka\s+(\d+))/i);
           if (match) {
-            const num = parseInt(match[1] || match[2] || match[3] || match[4]);
+            const num = parseInt(match[1] || match[2] || match[3] || match[4] || match[5]);
             const headlineCol = headers.findIndex((hh) => {
-              const hMatch = hh.match(/^(?:headline\s+(\d+)|nadpis\s+(?:č\.\s*)?(\d+)|anzeigentitel\s+(\d+)|titre\s+(\d+))$/i);
-              return hMatch && parseInt(hMatch[1] || hMatch[2] || hMatch[3] || hMatch[4]) === num;
+              const hMatch = hh.match(/^(?:headline\s+(\d+)|nadpis\s+(?:č\.\s*)?(\d+)|anzeigentitel\s+(\d+)|titre\s+(\d+)|nagłówek\s+(\d+))$/i);
+              return hMatch && parseInt(hMatch[1] || hMatch[2] || hMatch[3] || hMatch[4] || hMatch[5]) === num;
             });
             if (headlineCol !== -1) headlinePositionMap.set(headlineCol, idx);
           }
         });
 
-        // Find Descriptions (excluding position columns)
+        // Find Descriptions (excluding position columns across EN, CZ, DE, FR, PL)
         const descriptionCols = headers.reduce((acc, h, idx) => {
-          if ((h.includes('description') || h.includes('popis') || h.includes('textzeile')) && !h.includes('position') && !h.includes('umístění')) acc.push(idx);
+          if ((h.includes('description') || h.includes('popis') || h.includes('textzeile') || h.includes('opis') || h.includes('tekst')) && !h.includes('position') && !h.includes('umístění') && !h.includes('pozycja')) acc.push(idx);
           return acc;
         }, [] as number[]);
+        
         // Validate required columns
         if (colMap.campaign === -1 || colMap.impr === -1 || colMap.cost === -1) {
           throw new Error("Missing required columns: Campaign, Impressions, or Cost.");
