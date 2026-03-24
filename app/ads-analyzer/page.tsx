@@ -572,25 +572,7 @@ export default function AdsAnalyzerPage() {
           return acc;
         }, [] as number[]);
 
-        // Build map of headline columns to their position columns (EN i CZ podpora)
-        const headlinePositionMap = new Map<number, number>();
-        headers.forEach((h, idx) => {
-          const match = h.match(/(?:headline\s+(\d+)\s+position|pozice\s+nadpisu\s+(?:č\.\s*)?(\d+))/i);
-          if (match) {
-            const num = parseInt(match[1] || match[2]);
-            const headlineCol = headers.findIndex((hh) => {
-              const hMatch = hh.match(/^(?:headline\s+(\d+)|nadpis\s+(?:č\.\s*)?(\d+))$/i);
-              return hMatch && parseInt(hMatch[1] || hMatch[2]) === num;
-            });
-            if (headlineCol !== -1) headlinePositionMap.set(headlineCol, idx);
-          }
-        });
-
-        // Hledání popisků (EN i CZ)
-        const descriptionCols = headers.reduce((acc, h, idx) => {
-          if ((h.includes('description') || h.includes('popis')) && !h.includes('position') && !h.includes('pozice')) acc.push(idx);
-          return acc;
-        }, [] as number[]);
+        
         // Build map of headline columns to their position columns
         const headlinePositionMap = new Map<number, number>();
         headers.forEach((h, idx) => {
