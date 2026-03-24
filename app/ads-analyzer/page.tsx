@@ -636,10 +636,22 @@ export default function AdsAnalyzerPage() {
         const categoryByType: Record<string, Record<string, AggregatedMetrics>> = {};
         const campaignTypes = ['CW', 'ST', 'GN', 'Other'];
         
-        // Get active category names
-        const activeCategoryNames = customCategories
-          .filter(c => c.name && c.keywords.length > 0)
-          .map(c => c.name);
+    // Auto-detect brand keywords from URLs
+        let detected: string[] = [];
+        if (colMap.finalUrl !== -1) {
+          const detectedBrandSet = new Set<string>();
+          for (let i = headerIndex + 1; i < Math.min(headerIndex + 50, rows.length); i++) {
+            const cols = parseCSVLine(rows[i], delimiter);
+            const url = cols[colMap.finalUrl];
+            if (url && url !== '--') {
+              const brand = extractBrandFromURL(url);
+              if (brand && brand.length > 2) detectedBrandSet.add(brand);
+            }
+          }
+          detected = Array.from(detectedBrandSet).slice(0, 5);
+        }
+
+        const activeCategoryNames = customCategories.filter(c => c.name).map(c => c.name);
         
         // If no custom categories but we have detected brands, use Brand/Non-Brand
         if (activeCategoryNames.length === 0 && detected.length > 0) {
