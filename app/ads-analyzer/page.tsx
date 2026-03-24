@@ -503,23 +503,21 @@ export default function AdsAnalyzerPage() {
           }
         }
 
-        let headerIndex = -1;
+    let headerIndex = -1;
         let headers: string[] = [];
         let delimiter = ','; // Výchozí oddělovač
         
-        // Find header row and detect delimiter
+        // Najdeme řádek s hlavičkami a určíme oddělovač
         for (let i = 0; i < Math.min(15, rows.length); i++) {
-          // CZ Google Ads exporty používají středník
           const rowDelimiter = rows[i].includes(';') ? ';' : ',';
           const cols = parseCSVLine(rows[i], rowDelimiter).map(c => c.toLowerCase().trim());
           
           if ((cols.includes('campaign') || cols.includes('kampaň')) && 
-              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení'))) {
+              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení') || cols.includes('zobr.'))) {
             headerIndex = i;
             headers = cols;
-            delimiter = rowDelimiter; // Uložíme zjištěný oddělovač pro další řádky
+            delimiter = rowDelimiter; 
             
-            // Detect currency from header row area
             const currencyMatch = rows[i].match(/\b(czk|eur|usd|gbp|pln|huf|ron|sek|nok|dkk)\b/i);
             if (currencyMatch) {
               currency = currencyMatch[1].toUpperCase();
@@ -528,29 +526,28 @@ export default function AdsAnalyzerPage() {
           }
         }
 
-        if (headerIndex === -1) throw new Error("Headers missing. Check CSV format.");
+        if (headerIndex === -1) throw new Error("Hlavičky chybí. Zkontrolujte formát CSV.");
 
-        // CZ/EN Mapování
+        // Univerzální překladový slovník (EN + CZ standard + CZ zkratky)
         const colMap = {
           campaign: headers.findIndex(h => h === 'campaign' || h === 'kampaň'),
-          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení'),
-          clicks: headers.findIndex(h => h === 'clicks' || h === 'kliknutí'),
+          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení' || h === 'zobr.'),
+          clicks: headers.findIndex(h => h === 'clicks' || h === 'kliknutí' || h === 'prokliky'),
           cost: headers.findIndex(h => h === 'cost' || h === 'cena'),
           conv: headers.findIndex(h => h === 'conversions' || h === 'konverze'),
-          convValue: headers.findIndex(h => h === 'conv. value' || h === 'conversion value' || h === 'hodn. konv.'),
+          convValue: headers.findIndex(h => h === 'conv. value' || h === 'conversion value' || h === 'hodn. konv.' || h === 'hodnota konverze'),
           roas: headers.findIndex(h => h === 'roas' || h === 'conv. value / cost' || h === 'hodn. konv. / cena'),
           ctr: headers.findIndex(h => h === 'ctr' || h === 'míra prokliku (ctr)'),
-          convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate' || h === 'míra konverze'),
+          convRate: headers.findIndex(h => h === 'conv. rate' || h === 'conv rate' || h === 'míra konverze' || h === 'konverzní poměr'),
           cpc: headers.findIndex(h => h === 'avg. cpc' || h === 'cpc' || h === 'prům. cpc'),
           currencyCode: headers.findIndex(h => h === 'currency code' || h === 'currency' || h === 'kód měny'),
           adStrength: headers.findIndex(h => h.includes('ad strength') || h.includes('strength') || h.includes('síla reklamy')),
-          finalUrl: headers.findIndex(h => h === 'final url' || h === 'final_url' || h === 'cílová url')
+          finalUrl: headers.findIndex(h => h === 'final url' || h === 'final_url' || h === 'cílová url' || h === 'viditelná adresa url')
         }
 
-        // Detect currency from currency code column if available
         if (colMap.currencyCode !== -1) {
           for (let i = headerIndex + 1; i < Math.min(headerIndex + 10, rows.length); i++) {
-            const cols = parseCSVLine(rows[i], delimiter); // Použití detekovaného oddělovače!
+            const cols = parseCSVLine(rows[i], delimiter);
             const currencyFromCol = cols[colMap.currencyCode];
             if (currencyFromCol && currencyFromCol.length === 3) {
               currency = currencyFromCol.toUpperCase();
@@ -560,40 +557,38 @@ export default function AdsAnalyzerPage() {
         }
 
         if (colMap.campaign === -1 || colMap.impr === -1 || colMap.cost === -1) {
-          throw new Error("Missing required columns: Campaign, Impressions, or Cost.");
+          throw new Error("Chybí klíčové sloupce: Kampaň, Zobrazení, nebo Cena.");
         }
         if (colMap.clicks === -1) {
-          throw new Error("Missing Clicks column - required for CTR calculation.");
+          throw new Error("Chybí sloupec Kliknutí (Prokliky) - potřeba pro výpočet CTR.");
         }
 
-        // Find all text columns (Headlines, Descriptions) - EN i CZ podpora
+        // Hledání nadpisů (Nesmí to být sloupec pro umístění)
         const headlineCols = headers.reduce((acc, h, idx) => {
-          if ((h.includes('headline') || h.includes('nadpis')) && !h.includes('position') && !h.includes('pozice')) acc.push(idx);
+          if ((h.includes('headline') || h.includes('nadpis')) && !h.includes('position') && !h.includes('umístění')) acc.push(idx);
           return acc;
         }, [] as number[]);
 
-        
-        // Build map of headline columns to their position columns
+        // Propojení nadpisů a jejich umístění/pozic
         const headlinePositionMap = new Map<number, number>();
         headers.forEach((h, idx) => {
-          if (h.includes('headline') && h.includes('position')) {
-            // Extract number from "Headline 1 position" -> 1
-            const match = h.match(/headline\s+(\d+)\s+position/i);
-            if (match) {
-              const num = parseInt(match[1]);
-              // Find corresponding headline column
-              const headlineCol = headers.findIndex((hh, hhIdx) => {
-                const hMatch = hh.match(/^headline\s+(\d+)$/i);
-                return hMatch && parseInt(hMatch[1]) === num;
-              });
-              if (headlineCol !== -1) {
-                headlinePositionMap.set(headlineCol, idx);
-              }
-            }
+          // Záchyt: "Headline 1 position" nebo "Nadpis 1: umístění" nebo "Nadpis č. 1: umístění"
+          const match = h.match(/(?:headline\s+(\d+)\s+position|nadpis\s+(?:č\.\s*)?(\d+):\s+umístění)/i);
+          if (match) {
+            const num = parseInt(match[1] || match[2]);
+            const headlineCol = headers.findIndex((hh) => {
+              const hMatch = hh.match(/^(?:headline\s+(\d+)|nadpis\s+(?:č\.\s*)?(\d+))$/i);
+              return hMatch && parseInt(hMatch[1] || hMatch[2]) === num;
+            });
+            if (headlineCol !== -1) headlinePositionMap.set(headlineCol, idx);
           }
         });
-        
-        console.log('Position map size:', headlinePositionMap.size, 'headline cols:', headlineCols.length);
+
+        // Hledání popisků (Nesmí to být sloupec pro umístění)
+        const descriptionCols = headers.reduce((acc, h, idx) => {
+          if ((h.includes('description') || h.includes('popis')) && !h.includes('position') && !h.includes('umístění')) acc.push(idx);
+          return acc;
+        }, [] as number[]);
         
         // Track ROAS format for first few rows (debugging)
         let roasFormatDetected = '';
