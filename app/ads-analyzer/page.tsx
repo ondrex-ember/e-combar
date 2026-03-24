@@ -625,7 +625,7 @@ export default function AdsAnalyzerPage() {
         if (!hasActiveCategories && colMap.finalUrl !== -1) {
           // Sample first 50 rows to detect brands from URLs
           for (let i = headerIndex + 1; i < Math.min(headerIndex + 50, rows.length); i++) {
-            const cols = parseCSVLine(rows[i]);
+            const cols = parseCSVLine(rows[i], delimiter);
             const url = cols[colMap.finalUrl];
             if (url && url !== '--') {
               const brand = extractBrandFromURL(url);
@@ -766,7 +766,7 @@ export default function AdsAnalyzerPage() {
         let processedRows = 0;
 
         for (let i = headerIndex + 1; i < rows.length; i++) {
-          const cols = parseCSVLine(rows[i]);
+          const cols = parseCSVLine(rows[i], delimiter);
           if (cols.length < 5) continue;
           
           const campName = cols[colMap.campaign];
