@@ -513,7 +513,7 @@ export default function AdsAnalyzerPage() {
           const cols = parseCSVLine(rows[i], rowDelimiter).map(c => c.toLowerCase().trim());
           
           if ((cols.includes('campaign') || cols.includes('kampaň') || cols.includes('kampagne')) && 
-              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení') || cols.includes('zobr.'))) {
+              (cols.includes('impressions') || cols.includes('impr.') || cols.includes('zobrazení') || cols.includes('zobr.') || cols.includes('impressionen'))) {
             headerIndex = i;
             headers = cols;
             delimiter = rowDelimiter; 
@@ -531,7 +531,7 @@ export default function AdsAnalyzerPage() {
         // Universal mapping dictionary (EN + CZ + DE)
         const colMap = {
           campaign: headers.findIndex(h => h === 'campaign' || h === 'kampaň' || h === 'kampagne'),
-          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení' || h === 'zobr.'),
+          impr: headers.findIndex(h => h === 'impressions' || h === 'impr.' || h === 'zobrazení' || h === 'zobr.' || h === 'impressionen'),
           clicks: headers.findIndex(h => h === 'clicks' || h === 'kliknutí' || h === 'prokliky' || h === 'klicks'),
           cost: headers.findIndex(h => h === 'cost' || h === 'cena' || h === 'kosten'),
           conv: headers.findIndex(h => h === 'conversions' || h === 'konverze' || h === 'conv.'),
