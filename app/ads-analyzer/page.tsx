@@ -584,11 +584,7 @@ export default function AdsAnalyzerPage() {
           }
         });
 
-        // Hledání popisků (Nesmí to být sloupec pro umístění)
-        const descriptionCols = headers.reduce((acc, h, idx) => {
-          if ((h.includes('description') || h.includes('popis')) && !h.includes('position') && !h.includes('umístění')) acc.push(idx);
-          return acc;
-        }, [] as number[]);
+    
         
         // Track ROAS format for first few rows (debugging)
         let roasFormatDetected = '';
