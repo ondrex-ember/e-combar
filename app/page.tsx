@@ -642,6 +642,7 @@ export default function EcomBarMenu() {
             E-comBar &mdash; Built for paid performance specialists who don&apos;t have time for bullshit dashboards.
           </p>
           <div className="flex items-center gap-6">
+            <Link href="https://ember-pa.cz" className="text-xs font-medium hover:underline" style={{ color: '#5a5270' }}>Ember PA</Link>
             <Link href="/barometr" className="text-xs font-medium hover:underline" style={{ color: '#5a5270' }}>Barometr</Link>
             <Link href="/admin" className="text-xs font-medium hover:underline" style={{ color: '#5a5270' }}>Admin</Link>
           </div>
