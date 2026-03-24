@@ -716,7 +716,9 @@ export default function AdsAnalyzerPage() {
         
         // Asset Combinations tracking (headline+description pairs)
         const combinationsMap = new Map<string, { headline: string, description: string, clicks: number, impr: number, conv: number, cost: number }>();
-
+        
+        let roasFormatDetected = '';
+        let roasSampleChecked = false;
         let processedRows = 0;
 
         for (let i = headerIndex + 1; i < rows.length; i++) {
