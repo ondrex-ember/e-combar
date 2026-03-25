@@ -141,11 +141,15 @@ function getCZEvents(year: number, region: string): CZEvent[] {
   // ── School holidays ──
   events.push(S('nyjr',  'Vánoční prázdniny (jan)',      `${Y}-01-01`, `${Y}-01-03`))
   if (SEMESTER_HOLIDAYS[year]) events.push(S('sem', 'Pololetní prázdniny', SEMESTER_HOLIDAYS[year], SEMESTER_HOLIDAYS[year]))
-  const springKey = (SPRING_HOLIDAYS[year] && region in SPRING_HOLIDAYS[year]) ? region : 'Praha'
-  if (SPRING_HOLIDAYS[year]?.[springKey]) {
-    const [ss, se] = SPRING_HOLIDAYS[year][springKey]
-    events.push(S('spring', `Jarní prázdniny (${region})`, ss, se))
-  }
+  const springRegions = region === '__ALL__'
+    ? Object.keys(SPRING_HOLIDAYS[year] ?? {})
+    : [(SPRING_HOLIDAYS[year] && region in SPRING_HOLIDAYS[year]) ? region : 'Praha']
+  springRegions.forEach((sr, i) => {
+    if (SPRING_HOLIDAYS[year]?.[sr]) {
+      const [ss, se] = SPRING_HOLIDAYS[year][sr]
+      events.push(S(`spring-${i}`, `Jarní prázdniny (${sr})`, ss, se))
+    }
+  })
   events.push(S('eastervac', 'Velikonoční prázdniny',    fd(addDays(easter, -3)), fd(addDays(easter, 1))))
   events.push(S('summer', 'Letní prázdniny',             `${Y}-07-01`, `${Y}-08-31`))
   events.push(S('xmasvac','Vánoční prázdniny',           `${Y}-12-23`, `${Y}-12-31`))
@@ -330,11 +334,15 @@ function getPLEvents(year: number, region: string): CZEvent[] {
 
   // ── Ferie szkolne ──
   // Ferie zimowe — regional
-  const winterKey = (PL_WINTER[year] && region in PL_WINTER[year]) ? region : 'Pozostałe województwa'
-  if (PL_WINTER[year]?.[winterKey]) {
-    const [ws, we] = PL_WINTER[year][winterKey]
-    events.push(S('pl-winter', `Ferie zimowe (${region})`, ws, we))
-  }
+  const winterRegions = region === '__ALL__'
+    ? Object.keys(PL_WINTER[year] ?? {})
+    : [(PL_WINTER[year] && region in PL_WINTER[year]) ? region : 'Pozostałe województwa']
+  winterRegions.forEach((wr, i) => {
+    if (PL_WINTER[year]?.[wr]) {
+      const [ws, we] = PL_WINTER[year][wr]
+      events.push(S(`pl-winter-${i}`, `Ferie zimowe (${wr})`, ws, we))
+    }
+  })
   // Ferie wiosenne (spring break around Easter) — Wielki Czwartek to Easter Monday
   events.push(S('pl-spring', 'Ferie wiosenne / Wielkanoc', fd(addDays(easter, -3)), fd(addDays(easter, 1))))
   // Wakacje letnie
@@ -368,9 +376,334 @@ function getPLEvents(year: number, region: string): CZEvent[] {
   return events.filter(ev => ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y)
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ENGLAND HOLIDAYS ENGINE
+// Scope: England only (excludes Scotland, Wales, N.Ireland — different calendars)
+// Source: gov.uk bank holidays + DfE school term dates
+// ─────────────────────────────────────────────────────────────────────────────
+
+// England school half-terms and holidays — DfE typical dates
+// Note: exact dates vary by Local Authority; these are the majority/typical windows
+const EN_HALF_TERMS: Record<number, {
+  autumnHalf: [string,string]
+  xmas:       [string,string]
+  springHalf: [string,string]  // February half-term
+  easter:     null              // computed dynamically from Easter
+  mayHalf:    [string,string]
+  summer:     [string,string]
+}> = {
+  2024: {
+    autumnHalf: ['2024-10-28','2024-11-01'],
+    xmas:       ['2024-12-23','2025-01-03'],
+    springHalf: ['2024-02-12','2024-02-16'],
+    easter:     null,
+    mayHalf:    ['2024-05-27','2024-05-31'],
+    summer:     ['2024-07-23','2024-09-02'],
+  },
+  2025: {
+    autumnHalf: ['2025-10-27','2025-10-31'],
+    xmas:       ['2025-12-22','2026-01-02'],
+    springHalf: ['2025-02-17','2025-02-21'],
+    easter:     null,
+    mayHalf:    ['2025-05-26','2025-05-30'],
+    summer:     ['2025-07-22','2025-09-01'],
+  },
+  2026: {
+    autumnHalf: ['2026-10-26','2026-10-30'],
+    xmas:       ['2026-12-21','2027-01-04'],
+    springHalf: ['2026-02-16','2026-02-20'],
+    easter:     null,
+    mayHalf:    ['2026-05-25','2026-05-29'],
+    summer:     ['2026-07-24','2026-09-07'],
+  },
+  2027: {
+    autumnHalf: ['2027-10-25','2027-10-29'],
+    xmas:       ['2027-12-20','2028-01-04'],
+    springHalf: ['2027-02-15','2027-02-19'],
+    easter:     null,
+    mayHalf:    ['2027-05-31','2027-06-04'],
+    summer:     ['2027-07-22','2027-09-06'],
+  },
+}
+
+// England Bank Holidays — fixed + computed
+// May Day (Early May BH): first Monday in May
+// Spring BH: last Monday in May (except when moved e.g. Jubilee — using standard)
+// Summer BH: last Monday in August
+function getENBankHolidays(year: number): Array<{id:string; name:string; date:string}> {
+  const easter = easterSunday(year)
+  const Y = String(year)
+
+  // First Monday in May
+  const mayDay = (() => { const d=new Date(year,4,1); while(d.getDay()!==1) d.setDate(d.getDate()+1); return fd(d) })()
+  // Last Monday in May
+  const springBH = (() => { const d=new Date(year,4,31); while(d.getDay()!==1) d.setDate(d.getDate()-1); return fd(d) })()
+  // Last Monday in August
+  const summerBH = (() => { const d=new Date(year,7,31); while(d.getDay()!==1) d.setDate(d.getDate()-1); return fd(d) })()
+
+  return [
+    { id:'en-ny',  name:"New Year's Day",          date:`${Y}-01-01` },
+    { id:'en-gf',  name:'Good Friday',              date:fd(addDays(easter,-2)) },
+    { id:'en-em',  name:'Easter Monday',            date:fd(addDays(easter,1)) },
+    { id:'en-md',  name:'Early May Bank Holiday',   date:mayDay },
+    { id:'en-sp',  name:'Spring Bank Holiday',      date:springBH },
+    { id:'en-sb',  name:'Summer Bank Holiday',      date:summerBH },
+    { id:'en-x1',  name:'Christmas Day',            date:`${Y}-12-25` },
+    { id:'en-x2',  name:'Boxing Day',               date:`${Y}-12-26` },
+  ]
+}
+
+function getENEvents(year: number, _region: string): CZEvent[] {
+  const easter = easterSunday(year)
+  const Y = String(year)
+  const events: CZEvent[] = []
+
+  const H = (id: string, name: string, date: string) =>
+    mkEvent(id, name, 'holiday', date, date, '#EF4444', 'rgba(239,68,68,.15)', 'England Bank Holiday')
+  const S = (id: string, name: string, s: string, e: string) =>
+    mkEvent(id, name, 'school', s, e, '#60A5FA', 'rgba(96,165,250,.12)', 'School holiday (England typical)')
+  const E = (id: string, name: string, s: string, e: string, desc: string) =>
+    mkEvent(id, name, 'ecommerce', s, e, '#F59E0B', 'rgba(245,158,11,.15)', desc)
+
+  // ── Bank Holidays ──
+  for (const bh of getENBankHolidays(year)) {
+    events.push(H(bh.id, bh.name, bh.date))
+  }
+
+  // ── School Holidays ──
+  const ht = EN_HALF_TERMS[year]
+  if (ht) {
+    events.push(S('en-spring-half', 'February Half-Term',  ht.springHalf[0], ht.springHalf[1]))
+    // Easter school holiday: 2 weeks around Easter (Good Friday -7 to Easter Monday +6 typical)
+    events.push(S('en-easter',      'Easter Holidays',     fd(addDays(easter,-10)), fd(addDays(easter,5))))
+    events.push(S('en-may-half',    'May Half-Term',       ht.mayHalf[0],    ht.mayHalf[1]))
+    events.push(S('en-summer',      'Summer Holidays',     ht.summer[0],     ht.summer[1]))
+    events.push(S('en-autumn-half', 'Autumn Half-Term',    ht.autumnHalf[0], ht.autumnHalf[1]))
+    events.push(S('en-xmas',        'Christmas Holidays',  ht.xmas[0],       ht.xmas[1]))
+  }
+
+  // ── E-commerce events ──
+  // EN: Mother's Day = 4th Sunday in Lent = 3 weeks before Easter (Mothering Sunday)
+  const motheringSunday = fd(addDays(easter, -21))
+  // EN: Father's Day = 3rd Sunday in June (same as CZ/SK)
+  const fatherDay = nthWeekday(year, 6, 0, 3)
+  const blackFriday = nthWeekday(year, 11, 5, 4)
+  const cyberMon    = addDays(blackFriday, 3)
+
+  events.push(E('en-val',    "Valentine's Day",      `${Y}-02-13`, `${Y}-02-14`,  'Romantic gifts · Peak 13–14 Feb'))
+  events.push(E('en-mot',    "Mother's Day (UK)",    fd(addDays(new Date(motheringSunday+'T12:00:00'),-3)), motheringSunday, "Mothering Sunday — 3 weeks before Easter. Biggest gifting day in UK spring"))
+  events.push(E('en-dad',    "Father's Day",         fd(addDays(fatherDay,-3)), fd(fatherDay), "3rd Sunday in June"))
+  events.push(E('en-bts',    'Back to School',       `${Y}-08-20`, `${Y}-09-10`,  'School supplies · September intake'))
+  events.push(E('en-hw',     'Halloween',            `${Y}-10-27`, `${Y}-10-31`,  'Costumes, decorations · Growing UK event'))
+  events.push(E('en-bf',     'Black Friday',         fd(addDays(blackFriday,-1)), fd(addDays(blackFriday,1)), 'Biggest sales event of the year'))
+  events.push(E('en-cm',     'Cyber Monday',         fd(cyberMon), fd(cyberMon), 'Online deals post-Black Friday'))
+  events.push(E('en-xmas',   'Christmas & Advent',   `${Y}-12-01`, `${Y}-12-22`,  'Peak gifting season · Advent'))
+  events.push(E('en-boxing',  'Boxing Day Sales',    `${Y}-12-26`, `${Y}-12-29`,  'Major UK sales tradition — strong online'))
+  events.push(E('en-jan',    'January Sales',        `${Y}-01-01`, `${Y}-01-15`,  'Post-Christmas clearance sales'))
+  // EN-specific
+  events.push(E('en-gf-shop', 'Good Friday Shopping',fd(addDays(easter,-2)), fd(addDays(easter,-2)), 'Bank Holiday — high online intent, stores closed'))
+  events.push(E('en-paj',    'Payday (end of month)','', '',                    ''))  // placeholder — skip empty dates
+
+  return events.filter(ev => ev.startDate && ev.endDate && (ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y))
+}
+
+
+// ─────────────────────────────────────────────────────────────────────────────
+// GERMANY HOLIDAYS ENGINE — Top 7 Bundesländer
+// NRW · Bayern · Baden-Württemberg · Berlin · Hamburg · Hessen · Sachsen
+// Source: Kultusministerkonferenz (KMK) + respective Kultusministerien
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Extra Bundesland-specific holidays beyond the 9 national ones
+const DE_EXTRA_HOLIDAYS: Record<string, Array<{id:string; name:string; month:number; day:number; easterOffset?:number}>> = {
+  'Bayern': [
+    { id:'de-hdk', name:'Heilige Drei Könige', month:1,  day:6 },
+    { id:'de-fc',  name:'Fronleichnam',        month:0,  day:0, easterOffset:60 },
+    { id:'de-mh',  name:'Mariä Himmelfahrt',   month:8,  day:15 },
+    { id:'de-ah',  name:'Allerheiligen',       month:11, day:1 },
+  ],
+  'Baden-Württemberg': [
+    { id:'de-hdk', name:'Heilige Drei Könige', month:1,  day:6 },
+    { id:'de-fc',  name:'Fronleichnam',        month:0,  day:0, easterOffset:60 },
+    { id:'de-ah',  name:'Allerheiligen',       month:11, day:1 },
+  ],
+  'NRW': [
+    { id:'de-fc',  name:'Fronleichnam',        month:0,  day:0, easterOffset:60 },
+    { id:'de-ah',  name:'Allerheiligen',       month:11, day:1 },
+  ],
+  'Hessen': [
+    { id:'de-fc',  name:'Fronleichnam',        month:0,  day:0, easterOffset:60 },
+  ],
+  'Berlin':  [],
+  'Hamburg': [
+    { id:'de-ref', name:'Reformationstag',     month:11, day:31 },
+  ],
+  'Sachsen': [
+    { id:'de-ref', name:'Reformationstag',     month:11, day:31 },
+    { id:'de-bub', name:'Buß- und Bettag',     month:0,  day:0, easterOffset:-11 }, // Wed before Nov 23
+  ],
+}
+
+// School holidays per Bundesland 2024–2027
+// Format: [start, end] strings
+const DE_SCHOOL: Record<string, Record<number, {
+  winter:    [string,string]
+  easter:    [string,string]
+  pentecost: [string,string] | null  // Pfingstferien
+  summer:    [string,string]
+  autumn:    [string,string]
+  xmas:      [string,string]
+}>> = {
+  'Bayern': {
+    2024: { winter:['2024-02-12','2024-02-23'], easter:['2024-03-25','2024-04-06'], pentecost:['2024-05-21','2024-06-01'], summer:['2024-07-29','2024-09-09'], autumn:['2024-10-28','2024-11-01'], xmas:['2024-12-23','2025-01-04'] },
+    2025: { winter:['2025-03-03','2025-03-14'], easter:['2025-04-14','2025-04-25'], pentecost:['2025-06-10','2025-06-20'], summer:['2025-07-30','2025-09-10'], autumn:['2025-10-27','2025-10-31'], xmas:['2025-12-22','2026-01-05'] },
+    2026: { winter:['2026-02-16','2026-02-27'], easter:['2026-03-30','2026-04-11'], pentecost:['2026-05-26','2026-06-05'], summer:['2026-07-30','2026-09-14'], autumn:['2026-10-26','2026-10-30'], xmas:['2026-12-23','2027-01-05'] },
+    2027: { winter:['2027-03-01','2027-03-12'], easter:['2027-03-29','2027-04-10'], pentecost:['2027-05-25','2027-06-04'], summer:['2027-07-29','2027-09-13'], autumn:['2027-10-25','2027-10-29'], xmas:['2027-12-22','2028-01-05'] },
+  },
+  'Baden-Württemberg': {
+    2024: { winter:['2024-02-12','2024-02-23'], easter:['2024-03-22','2024-04-05'], pentecost:['2024-05-21','2024-05-31'], summer:['2024-07-25','2024-09-07'], autumn:['2024-10-28','2024-11-01'], xmas:['2024-12-23','2025-01-04'] },
+    2025: { winter:['2025-02-10','2025-02-21'], easter:['2025-04-11','2025-04-25'], pentecost:['2025-06-10','2025-06-20'], summer:['2025-07-31','2025-09-13'], autumn:['2025-10-27','2025-10-31'], xmas:['2025-12-22','2026-01-05'] },
+    2026: { winter:['2026-02-09','2026-02-20'], easter:['2026-03-27','2026-04-10'], pentecost:null,                        summer:['2026-07-30','2026-09-12'], autumn:['2026-10-26','2026-10-30'], xmas:['2026-12-22','2027-01-07'] },
+    2027: { winter:['2027-02-15','2027-02-26'], easter:['2027-03-26','2027-04-09'], pentecost:null,                        summer:['2027-07-29','2027-09-11'], autumn:['2027-10-25','2027-10-29'], xmas:['2027-12-22','2028-01-08'] },
+  },
+  'NRW': {
+    2024: { winter:['2024-02-05','2024-02-16'], easter:['2024-03-25','2024-04-06'], pentecost:['2024-05-21','2024-05-31'], summer:['2024-07-08','2024-08-20'], autumn:['2024-10-14','2024-10-25'], xmas:['2024-12-23','2025-01-06'] },
+    2025: { winter:['2025-02-24','2025-03-07'], easter:['2025-04-14','2025-04-26'], pentecost:['2025-06-10','2025-06-20'], summer:['2025-07-07','2025-08-19'], autumn:['2025-10-13','2025-10-24'], xmas:['2025-12-22','2026-01-06'] },
+    2026: { winter:['2026-02-16','2026-02-27'], easter:['2026-03-27','2026-04-09'], pentecost:['2026-05-26','2026-06-05'], summer:['2026-06-29','2026-08-11'], autumn:['2026-10-12','2026-10-23'], xmas:['2026-12-23','2027-01-05'] },
+    2027: { winter:['2027-03-01','2027-03-12'], easter:['2027-03-26','2027-04-08'], pentecost:['2027-05-25','2027-06-04'], summer:['2027-07-05','2027-08-17'], autumn:['2027-10-11','2027-10-22'], xmas:['2027-12-22','2028-01-05'] },
+  },
+  'Berlin': {
+    2024: { winter:['2024-02-05','2024-02-09'], easter:['2024-03-25','2024-04-05'], pentecost:['2024-05-21','2024-06-01'], summer:['2024-07-18','2024-08-30'], autumn:['2024-10-04','2024-10-18'], xmas:['2024-12-23','2025-01-02'] },
+    2025: { winter:['2025-01-27','2025-01-31'], easter:['2025-04-14','2025-04-25'], pentecost:['2025-06-10','2025-06-21'], summer:['2025-07-24','2025-09-06'], autumn:['2025-10-20','2025-11-01'], xmas:['2025-12-22','2026-01-02'] },
+    2026: { winter:['2026-02-02','2026-02-06'], easter:['2026-03-30','2026-04-10'], pentecost:['2026-05-26','2026-06-06'], summer:['2026-07-16','2026-08-28'], autumn:['2026-10-19','2026-10-30'], xmas:['2026-12-21','2027-01-04'] },
+    2027: { winter:['2027-02-01','2027-02-05'], easter:['2027-03-29','2027-04-09'], pentecost:['2027-05-25','2027-06-05'], summer:['2027-07-22','2027-09-03'], autumn:['2027-10-04','2027-10-15'], xmas:['2027-12-22','2028-01-02'] },
+  },
+  'Hamburg': {
+    2024: { winter:['2024-01-26','2024-02-02'], easter:['2024-03-22','2024-04-05'], pentecost:['2024-05-17','2024-05-31'], summer:['2024-07-18','2024-08-28'], autumn:['2024-10-04','2024-10-18'], xmas:['2024-12-19','2025-01-03'] },
+    2025: { winter:['2025-01-31','2025-02-07'], easter:['2025-04-04','2025-04-18'], pentecost:['2025-06-06','2025-06-20'], summer:['2025-07-24','2025-09-03'], autumn:['2025-10-03','2025-10-17'], xmas:['2025-12-19','2026-01-02'] },
+    2026: { winter:['2026-01-30','2026-02-06'], easter:['2026-03-20','2026-04-02'], pentecost:['2026-05-15','2026-05-29'], summer:['2026-07-16','2026-08-26'], autumn:['2026-10-02','2026-10-16'], xmas:['2026-12-18','2027-01-04'] },
+    2027: { winter:['2027-01-29','2027-02-05'], easter:['2027-03-19','2027-04-01'], pentecost:['2027-05-21','2027-06-04'], summer:['2027-07-22','2027-09-01'], autumn:['2027-10-04','2027-10-15'], xmas:['2027-12-17','2028-01-03'] },
+  },
+  'Hessen': {
+    2024: { winter:['2024-02-05','2024-02-09'], easter:['2024-03-25','2024-04-13'], pentecost:['2024-05-21','2024-05-31'], summer:['2024-07-08','2024-08-16'], autumn:['2024-10-14','2024-10-25'], xmas:['2024-12-23','2025-01-11'] },
+    2025: { winter:['2025-02-17','2025-02-21'], easter:['2025-04-14','2025-04-26'], pentecost:['2025-06-10','2025-06-21'], summer:['2025-07-07','2025-08-15'], autumn:['2025-10-13','2025-10-24'], xmas:['2025-12-22','2026-01-10'] },
+    2026: { winter:['2026-02-16','2026-02-20'], easter:['2026-03-27','2026-04-11'], pentecost:['2026-05-26','2026-06-06'], summer:['2026-07-06','2026-08-14'], autumn:['2026-10-12','2026-10-23'], xmas:['2026-12-21','2027-01-09'] },
+    2027: { winter:['2027-02-15','2027-02-19'], easter:['2027-03-26','2027-04-10'], pentecost:['2027-05-25','2027-06-05'], summer:['2027-07-05','2027-08-13'], autumn:['2027-10-11','2027-10-22'], xmas:['2027-12-20','2028-01-07'] },
+  },
+  'Sachsen': {
+    2024: { winter:['2024-02-12','2024-02-23'], easter:['2024-03-28','2024-04-12'], pentecost:['2024-05-18','2024-05-31'], summer:['2024-07-22','2024-08-30'], autumn:['2024-10-07','2024-10-19'], xmas:['2024-12-21','2025-01-03'] },
+    2025: { winter:['2025-02-17','2025-03-01'], easter:['2025-04-18','2025-04-25'], pentecost:['2025-06-09','2025-06-20'], summer:['2025-07-21','2025-08-29'], autumn:['2025-10-06','2025-10-17'], xmas:['2025-12-22','2026-01-02'] },
+    2026: { winter:['2026-02-16','2026-02-28'], easter:['2026-04-03','2026-04-11'], pentecost:['2026-05-26','2026-06-05'], summer:['2026-07-27','2026-09-04'], autumn:['2026-10-05','2026-10-16'], xmas:['2026-12-21','2027-01-02'] },
+    2027: { winter:['2027-02-15','2027-02-27'], easter:['2027-03-26','2027-04-09'], pentecost:['2027-05-24','2027-06-04'], summer:['2027-07-26','2027-09-03'], autumn:['2027-10-04','2027-10-15'], xmas:['2027-12-20','2028-01-03'] },
+  },
+}
+
+function getDEEvents(year: number, region: string): CZEvent[] {
+  const easter = easterSunday(year)
+  const Y = String(year)
+  const events: CZEvent[] = []
+  // Use first region as fallback for __ALL__ (school holidays merged below)
+  const activeRegion = region === '__ALL__' ? 'NRW' : region
+
+  const H = (id: string, name: string, date: string) =>
+    mkEvent(id, name, 'holiday', date, date, '#EF4444', 'rgba(239,68,68,.15)', `Feiertag · ${activeRegion}`)
+  const S = (id: string, name: string, s: string, e: string, reg?: string) =>
+    mkEvent(id, name, 'school', s, e, '#60A5FA', 'rgba(96,165,250,.12)', `Schulferien · ${reg ?? activeRegion}`)
+  const E = (id: string, name: string, s: string, e: string, desc: string) =>
+    mkEvent(id, name, 'ecommerce', s, e, '#F59E0B', 'rgba(245,158,11,.15)', desc)
+
+  // ── 9 National Feiertage ──
+  events.push(H('de-ny',  'Neujahr',                     `${Y}-01-01`))
+  events.push(H('de-gf',  'Karfreitag',                  fd(addDays(easter, -2))))
+  events.push(H('de-em',  'Ostermontag',                 fd(addDays(easter, 1))))
+  events.push(H('de-l1',  'Tag der Arbeit',              `${Y}-05-01`))
+  events.push(H('de-ah',  'Christi Himmelfahrt',         fd(addDays(easter, 39))))
+  events.push(H('de-pm',  'Pfingstmontag',               fd(addDays(easter, 50))))
+  events.push(H('de-te',  'Tag der Deutschen Einheit',   `${Y}-10-03`))
+  events.push(H('de-x1',  '1. Weihnachtstag',            `${Y}-12-25`))
+  events.push(H('de-x2',  '2. Weihnachtstag',            `${Y}-12-26`))
+
+  // ── Bundesland-specific extra holidays ──
+  const regionsForHolidays = region === '__ALL__'
+    ? Object.keys(DE_EXTRA_HOLIDAYS)
+    : [activeRegion]
+
+  const seenHolidays = new Set<string>()
+  for (const reg of regionsForHolidays) {
+    for (const h of (DE_EXTRA_HOLIDAYS[reg] ?? [])) {
+      let date: string
+      if (h.easterOffset !== undefined) {
+        // Special: Buß- und Bettag = Wed before Nov 23
+        if (h.id === 'de-bub') {
+          const nov23 = new Date(year, 10, 23)
+          while (nov23.getDay() !== 3) nov23.setDate(nov23.getDate() - 1)
+          date = fd(nov23)
+        } else {
+          date = fd(addDays(easter, h.easterOffset))
+        }
+      } else {
+        date = `${Y}-${String(h.month).padStart(2,'0')}-${String(h.day).padStart(2,'0')}`
+      }
+      const key = `${h.id}-${date}`
+      if (!seenHolidays.has(key)) {
+        seenHolidays.add(key)
+        events.push(mkEvent(
+          region === '__ALL__' ? `${h.id}-${reg}` : h.id,
+          region === '__ALL__' ? `${h.name} (${reg})` : h.name,
+          'holiday', date, date, '#EF4444', 'rgba(239,68,68,.15)',
+          `Feiertag · ${reg}`
+        ))
+      }
+    }
+  }
+
+  // ── Schulferien ──
+  const regionsForSchool = region === '__ALL__'
+    ? Object.keys(DE_SCHOOL)
+    : [activeRegion]
+
+  for (const reg of regionsForSchool) {
+    const ht = DE_SCHOOL[reg]?.[year]
+    if (!ht) continue
+    const suffix = region === '__ALL__' ? ` (${reg})` : ''
+    events.push(S(`de-win-${reg}`,  `Winterferien${suffix}`,   ht.winter[0],    ht.winter[1],    reg))
+    events.push(S(`de-eas-${reg}`,  `Osterferien${suffix}`,    ht.easter[0],    ht.easter[1],    reg))
+    if (ht.pentecost) events.push(S(`de-pfi-${reg}`, `Pfingstferien${suffix}`, ht.pentecost[0], ht.pentecost[1], reg))
+    events.push(S(`de-sum-${reg}`,  `Sommerferien${suffix}`,   ht.summer[0],    ht.summer[1],    reg))
+    events.push(S(`de-aut-${reg}`,  `Herbstferien${suffix}`,   ht.autumn[0],    ht.autumn[1],    reg))
+    events.push(S(`de-xma-${reg}`,  `Weihnachtsferien${suffix}`,ht.xmas[0],    ht.xmas[1],      reg))
+  }
+
+  // ── E-commerce events ──
+  const blackFriday = nthWeekday(year, 11, 5, 4)
+  const cyberMon    = addDays(blackFriday, 3)
+  // DE Mother's Day = 2nd Sunday in May (same algorithm as CZ)
+  const motherDay   = nthWeekday(year, 5, 0, 2)
+  const fatherDay   = addDays(easterSunday(year), 39) // Christi Himmelfahrt = Vatertag in DE
+  let advent = new Date(year, 11, 3)
+  while (advent.getDay() !== 0) advent.setDate(advent.getDate() - 1)
+
+  events.push(E('de-val',  'Valentinstag',            `${Y}-02-13`, `${Y}-02-14`,  'Romantische Geschenke · Peak 13–14.02'))
+  events.push(E('de-mom',  'Muttertag',               fd(addDays(motherDay,-3)), fd(motherDay), '2. Sonntag im Mai · Wichtiger Schenkttag'))
+  events.push(E('de-vat',  'Vatertag / Himmelfahrt',  fd(fatherDay), fd(fatherDay), 'Christi Himmelfahrt = Vatertag · Männerausflüge, Geschenke'))
+  events.push(E('de-bts',  'Back to School',          `${Y}-08-15`, `${Y}-09-15`,  'Schulanfang je Bundesland verschieden'))
+  events.push(E('de-hw',   'Halloween',               `${Y}-10-27`, `${Y}-10-31`,  'Wächst in DE · Kostüme, Deko'))
+  events.push(E('de-bf',   'Black Friday',            fd(addDays(blackFriday,-1)), fd(addDays(blackFriday,1)), 'Größtes Rabattereignis des Jahres'))
+  events.push(E('de-cm',   'Cyber Monday',            fd(cyberMon), fd(cyberMon), 'Online-Deals nach Black Friday'))
+  events.push(E('de-adv',  'Advent & Weihnachtsmarkt', fd(advent), `${Y}-12-22`,  'Weihnachtsmarkt-Saison · E-commerce Peak'))
+  events.push(E('de-xve',  'Heiligabend',             `${Y}-12-24`, `${Y}-12-24`,  'Letzter Einkaufstag · starker Online-Traffic vormittags'))
+  events.push(E('de-jan',  'Winterschlussverkauf',    `${Y}-01-02`, `${Y}-01-15`,  'Post-Weihnachts-Ausverkauf'))
+  events.push(E('de-nik',  'Nikolaus',                `${Y}-12-04`, `${Y}-12-06`,  'Kleine Geschenke · Beginn der Weihnachtssaison'))
+
+  return events.filter(ev => ev.startDate && ev.endDate && (ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y))
+}
+
 function getEvents(year: number, country: string, region: string): CZEvent[] {
   if (country === 'SK') return getSKEvents(year, region)
   if (country === 'PL') return getPLEvents(year, region)
+  if (country === 'EN') return getENEvents(year, region)
+  if (country === 'DE') return getDEEvents(year, region)
   return getCZEvents(year, region)
 }
 
@@ -803,7 +1136,7 @@ function DropZone({ file, onFile, label, hint }: DropZoneProps) {
 
 const YEARS=[2024,2025,2026,2027]
 
-type CountryCode = 'CZ' | 'SK' | 'PL'
+type CountryCode = 'CZ' | 'SK' | 'PL' | 'EN' | 'DE'
 
 interface CountryConfig {
   code: CountryCode
@@ -817,6 +1150,8 @@ const COUNTRIES: CountryConfig[] = [
   { code:'CZ', flag:'🇨🇿', label:'Česko',    regions:['Praha','Střední Čechy','Ostatní'], accentColor:'#3B82F6' },
   { code:'SK', flag:'🇸🇰', label:'Slovensko', regions:['Celé Slovensko'],                  accentColor:'#10B981' },
   { code:'PL', flag:'🇵🇱', label:'Polska',    regions:['Mazowieckie / Podlaskie','Małopolskie / Śląskie','Pozostałe województwa'], accentColor:'#EF4444' },
+  { code:'EN', flag:'🏴󠁧󠁢󠁥󠁮󠁧󠁿', label:'England',   regions:['England'],                                                         accentColor:'#8B5CF6' },
+  { code:'DE', flag:'🇩🇪', label:'Deutschland', regions:['NRW','Bayern','Baden-Württemberg','Berlin','Hamburg','Hessen','Sachsen'], accentColor:'#F59E0B' },
 ]
 
 const METRICS_LIST: {key:MetricKey;label:string;color:string}[]=[
@@ -841,7 +1176,11 @@ export default function SeasonalityPlannerPage() {
   const handleCountry = (code: CountryCode) => {
     setCountry(code)
     const cfg = COUNTRIES.find(c=>c.code===code)
-    if (cfg) setRegion(cfg.regions[0])
+    if (cfg) setRegion(cfg.regions[0])  // reset to first specific region on country switch
+  }
+
+  const toggleAllRegions = () => {
+    setRegion(prev => prev === '__ALL__' ? currentCountry.regions[0] : '__ALL__')
   }
 
   const events  = useMemo(()=>getEvents(year,country,region),[year,country,region])
@@ -902,6 +1241,11 @@ export default function SeasonalityPlannerPage() {
             {/* Region picker — only show if country has multiple regions */}
             {currentCountry.regions.length > 1 && (
             <div className="flex rounded-lg border border-slate-800 overflow-hidden">
+              {/* All toggle */}
+              <button onClick={toggleAllRegions}
+                className={`px-3 py-1.5 text-xs font-bold transition-all border-r border-slate-800 ${region==='__ALL__'?'text-white bg-slate-700':'text-slate-600 hover:text-slate-400'}`}>
+                All
+              </button>
               {currentCountry.regions.map(r=>(
                 <button key={r} onClick={()=>setRegion(r)}
                   className={`px-3 py-1.5 text-xs font-bold transition-all ${region===r?'text-white':'text-slate-500 hover:text-slate-300'}`}
