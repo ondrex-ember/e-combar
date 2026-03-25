@@ -1,28 +1,36 @@
-import { NextRequest, NextResponse } from 'next/server';
-import axios from 'axios';
+import { NextResponse } from 'next/server';
 
-export async function GET(req: NextRequest) {
+export async function GET(req: Request) {
     const { searchParams } = new URL(req.url);
     const targetUrl = searchParams.get('url');
 
-    if (!targetUrl) {
-        return NextResponse.json({ error: 'Chybí URL' }, { status: 400 });
-    }
+    if (!targetUrl) return NextResponse.json({ error: 'No URL provided' }, { status: 400 });
 
     try {
-        const response = await axios.head(targetUrl, { 
-            timeout: 3000,
-            headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/120.0.0.0 Safari/537.36' }
+        const res = await fetch(targetUrl, {
+            // Používáme User-Agent, protože některé e-shopy blokují prázdné boty
+            headers: { 'User-Agent': 'Mozilla/5.0 (compatible; EcombarBot/1.0)' }
         });
+
+        const contentType = res.headers.get('content-type') || '';
         
-        const contentType = response.headers['content-type'] || '';
-        
-        if (response.status === 200 && (contentType.includes('xml') || contentType.includes('csv'))) {
-            return NextResponse.json({ isLive: true, contentType });
-        }
-        
-        return NextResponse.json({ isLive: false, status: response.status });
-    } catch (e: any) {
-        return NextResponse.json({ isLive: false, status: e.response?.status || 'Network Error' });
+        // Stáhneme jen prvních pár znaků pro bezpečné ověření bez přetížení paměti
+        const textBuffer = await res.arrayBuffer();
+        const textPreview = new TextDecoder('utf-8').decode(textBuffer.slice(0, 500)).toLowerCase().trim();
+
+        // Pokud to vrátí 200, je to HTML nebo XML?
+        const isActuallyHtml = textPreview.includes('<!doctype html') || textPreview.includes('<html');
+        const isActuallyXml = textPreview.startsWith('<?xml') || contentType.includes('xml') || contentType.includes('csv');
+
+        // Ignoruj "Soft 404" stránky
+        const isLive = res.status === 200 && !isActuallyHtml && isActuallyXml;
+
+        return NextResponse.json({
+            isLive,
+            status: res.status,
+            contentType
+        });
+    } catch (error) {
+        return NextResponse.json({ isLive: false, error: 'Failed' }, { status: 500 });
     }
 }
