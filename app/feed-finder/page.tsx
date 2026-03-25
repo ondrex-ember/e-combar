@@ -32,22 +32,30 @@ export default function FeedFinderPage() {
         const brands = ['heureka', 'zbozi', 'google', 'google-shopping', 'meta', 'glami', 'favi', 'srovnanicen', 'modio', 'homago', 'biano', 'alza', 'kaufland', 'allegro'];
         const langs = ['cz', 'sk', 'en', 'de', 'pl', 'hu', 'ro'];
         const separators = ['-', '_', ''];
-        let paths = ['/sitemap.xml', '/products.xml', '/export.xml', '/shoptet/heureka.xml'];
-        
+        let paths = ['/sitemap.xml', '/products.xml', '/export.xml', '/shoptet.xml', '/feed.xml', '/feeds.xml', '/products.csv', '/export.csv', '/google.xml', '/heureka.xml', '/zbozi.xml'];
+
         brands.forEach(b => {
             paths.push(`/${b}.xml`);
-            langs.forEach(l => separators.forEach(s => paths.push(`/${b}${s}${l}.xml`)));
+            langs.forEach(l => {
+                separators.forEach(s => {
+                    paths.push(`/${b}${s}${l}.xml`);
+                });
+            });
         });
         return [...new Set(paths)];
     };
 
     const runScanner = async () => {
-        let targetUrl = url.trim();
-        if (!targetUrl) return;
-        if (!targetUrl.startsWith('http')) targetUrl = 'https://' + targetUrl;
-        targetUrl = targetUrl.replace(/\/$/, "");
-
+        if (!url) return;
         setIsLoading(true);
+        let targetUrl = url;
+        if (!targetUrl.startsWith('http')) {
+            targetUrl = 'https://' + targetUrl;
+        }
+        if (targetUrl.endsWith('/')) {
+            targetUrl = targetUrl.slice(0, -1);
+        }
+
         stopScanRef.current = false;
         setResults([]);
         setLogs([]);
@@ -78,6 +86,9 @@ export default function FeedFinderPage() {
                             headers: { 'Content-Type': 'application/json' },
                             body: JSON.stringify({ domain: targetUrl, feed_url: fullUrl, content_type: data.contentType })
                         }).catch(() => {});
+                    } else if (data.status === 200) {
+                        // Přidána detekce Soft 404 pro lepší UI feedback
+                        addLog(`[⚠️ SOFT 404] ${path} (Vrátil 200, ale je to web)`);
                     } else {
                         addLog(`[SKIP] ${path} -> ${data.status || '404'}`);
                     }
@@ -94,30 +105,26 @@ export default function FeedFinderPage() {
     };
 
     return (
-        <div className="max-w-7xl mx-auto p-8 grid grid-cols-1 lg:grid-cols-2 gap-10 bg-slate-50 min-h-screen text-slate-800">
-            {/* LEVÝ PANEL - VRÁCENÉ TEXTY */}
-            <div className="bg-white p-8 rounded-xl shadow-sm border border-slate-100 h-fit">
-                <h1 className="text-3xl font-bold mb-4 text-slate-900">🕵️‍♂️ Jak se hledají skryté XML feedy?</h1>
-                <p className="mb-6 text-slate-600">
-                    E-shopy potřebují datové feedy k distribuci produktů do srovnávačů cen. Tyto soubory často leží na veřejných a předvídatelných adresách, které náš nástroj automaticky testuje.
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-8 p-8 max-w-7xl mx-auto font-inter mt-16 text-slate-900">
+            {/* LEVÝ PANEL - TEXTY */}
+            <div>
+                <h1 className="text-4xl font-extrabold mb-4 text-slate-900 tracking-tight">Otevřené XML Feedy: Zlatý důl e-commerce.</h1>
+                <p className="text-lg text-slate-700 leading-relaxed">
+                    E-shopy z celého světa exportují své kompletní produktové portfolio, ceny, marže a skladové dostupnosti do XML/CSV feedů, které odesílají do srovnávačů jako Heureka, Zboží.cz, Google Nákupy atd.
                 </p>
-
-                <div className="bg-slate-50 p-5 rounded-lg border border-slate-200 mb-6">
-                    <h3 className="text-lg font-bold text-slate-800 mb-2">Podporované platformy</h3>
-                    <div className="flex flex-wrap gap-2">
-                        {['Heureka', 'Zboží.cz', 'Google Shopping', 'Meta', 'Glami', 'Favi', 'Srovnáme.cz', 'Biano', 'Kaufland', 'Alza'].map(tag => (
-                            <span key={tag} className="text-xs font-semibold bg-white border border-slate-300 text-slate-700 px-2 py-1 rounded-md">{tag}</span>
-                        ))}
-                    </div>
+                <div className="mt-6 p-6 bg-slate-100 rounded-lg border-l-4 border-slate-900 shadow-sm">
+                    <p className="text-slate-800 font-semibold mb-2">Jak vzniká zranitelnost?</p>
+                    <p className="text-slate-600">
+                        Většina menších a středních e-shopů tyto exportní URL adresy nijak nechrání tokenem ani heslem. Každý, kdo tuto URL odhalí, má přístup k "živému ceníku" a interním informacím e-shopu. Nástroj výše používá slovníkový útok (brute-force) na standardní cesty e-shopových platforem a hledá nepřipnuté exporty.
+                    </p>
                 </div>
-
-                <h3 className="text-xl font-semibold text-blue-600 mt-6 border-b pb-2">1. "Zlatá klasika"</h3>
-                <p className="mt-2 text-slate-600 text-sm italic">Hádání adresy podle typu e-shopu (Shoptet, WooCommerce atd.).</p>
-
-                <h3 className="text-xl font-semibold text-blue-600 mt-6 border-b pb-2">2. Soubor robots.txt</h3>
-                <p className="mt-2 text-slate-600 text-sm">Průzkum souboru, který určuje pravidla pro roboty.</p>
-
-                <h3 className="text-xl font-semibold text-blue-600 mt-6 border-b pb-2">3. Google Dorking</h3>
+                
+                <h3 className="mt-8 text-xl font-bold text-slate-900 mb-2">Pokročilé (Dorking)</h3>
+                <div className="bg-slate-900 text-green-400 font-mono p-4 rounded-lg text-sm shadow-md">
+                    <div>site:*.cz inurl:heureka filetype:xml</div>
+                    <div>site:*.sk inurl:zbozi filetype:xml</div>
+                    <div>inurl:google-shopping filetype:xml</div>
+                </div>
                 <p className="mt-2 text-slate-600 text-sm">Využití pokročilých operátorů vyhledávače Google.</p>
 
                 <div className="mt-8 bg-yellow-50 border-l-4 border-yellow-400 p-4 text-sm text-slate-700">
@@ -150,7 +157,11 @@ export default function FeedFinderPage() {
                 {logs.length > 0 && (
                     <div className="mt-4 bg-black border border-green-900 p-4 rounded-lg h-72 overflow-y-auto font-mono text-sm text-green-500 shadow-inner">
                         {logs.map((log, idx) => (
-                            <div key={idx} className={log.includes('ÚLOVĚK') ? 'text-yellow-400 font-bold py-1' : log.includes('🛑') ? 'text-red-400' : 'opacity-70'}>
+                            <div key={idx} className={
+                                log.includes('ÚLOVĚK') ? 'text-yellow-400 font-bold py-1' : 
+                                log.includes('SOFT 404') ? 'text-orange-400 py-0.5' :
+                                log.includes('🛑') ? 'text-red-400' : 'opacity-70'
+                            }>
                                 {log}
                             </div>
                         ))}
@@ -162,8 +173,11 @@ export default function FeedFinderPage() {
                     <div className="mt-4 space-y-4">
                         <h3 className="text-xl text-green-400 border-b border-green-900 pb-2">Nalezené feedy:</h3>
                         {results.map((item, idx) => (
-                            <div key={idx} className="bg-white/5 p-4 rounded-lg border-l-4 border-yellow-400">
-                                <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline break-all font-semibold">{item.url}</a>
+                            <div key={idx} className="bg-white/5 p-4 rounded-lg border-l-4 border-yellow-400 flex flex-col gap-1">
+                                <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline break-all font-semibold">
+                                    {item.url}
+                                </a>
+                                <span className="text-xs text-slate-400 uppercase tracking-widest">{item.contentType || 'Neznámý formát'}</span>
                             </div>
                         ))}
                     </div>
