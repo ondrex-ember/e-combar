@@ -268,8 +268,109 @@ function getSKEvents(year: number, _region: string): CZEvent[] {
 // UNIFIED EVENT DISPATCHER
 // ─────────────────────────────────────────────────────────────────────────────
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// PL HOLIDAYS ENGINE
+// Source: MEN (Ministerstwo Edukacji Narodowej) + gov.pl
+// ─────────────────────────────────────────────────────────────────────────────
+
+// Ferie zimowe — 3 regional groups, 2-week windows, rotate each year
+// Grupa A: Dolnośląskie, Kujawsko-Pomorskie, Lubuskie, Wielkopolskie, Zachodniopomorskie
+// Grupa B: Małopolskie, Mazowieckie, Podlaskie, Warmińsko-Mazurskie
+// Grupa C: Lubelskie, Łódźkie, Podkarpackie, Pomorskie, Śląskie, Opolskie, Świętokrzyskie
+const PL_WINTER: Record<number, Record<string,[string,string]>> = {
+  2024: {
+    'Mazowieckie / Podlaskie':     ['2024-01-15','2024-01-28'],
+    'Małopolskie / Śląskie':       ['2024-02-12','2024-02-25'],
+    'Pozostałe województwa':       ['2024-02-19','2024-03-03'],
+  },
+  2025: {
+    'Mazowieckie / Podlaskie':     ['2025-02-03','2025-02-16'],
+    'Małopolskie / Śląskie':       ['2025-01-20','2025-02-02'],
+    'Pozostałe województwa':       ['2025-02-17','2025-03-02'],
+  },
+  2026: {
+    'Mazowieckie / Podlaskie':     ['2026-02-02','2026-02-15'],
+    'Małopolskie / Śląskie':       ['2026-02-16','2026-03-01'],
+    'Pozostałe województwa':       ['2026-01-19','2026-02-01'],
+  },
+  2027: {
+    'Mazowieckie / Podlaskie':     ['2027-01-18','2027-01-31'],
+    'Małopolskie / Śląskie':       ['2027-02-01','2027-02-14'],
+    'Pozostałe województwa':       ['2027-02-15','2027-02-28'],
+  },
+}
+
+function getPLEvents(year: number, region: string): CZEvent[] {
+  const easter = easterSunday(year)
+  const Y = String(year)
+  const events: CZEvent[] = []
+
+  const H = (id: string, name: string, date: string) =>
+    mkEvent(id, name, 'holiday', date, date, '#EF4444', 'rgba(239,68,68,.15)', 'Święto państwowe')
+  const S = (id: string, name: string, s: string, e: string) =>
+    mkEvent(id, name, 'school', s, e, '#60A5FA', 'rgba(96,165,250,.12)', 'Ferie szkolne')
+  const E = (id: string, name: string, s: string, e: string, desc: string) =>
+    mkEvent(id, name, 'ecommerce', s, e, '#F59E0B', 'rgba(245,158,11,.15)', desc)
+
+  // ── Święta państwowe (13) ──
+  events.push(H('pl-ny',   'Nowy Rok',                        `${Y}-01-01`))
+  events.push(H('pl-3k',   'Trzech Króli',                    `${Y}-01-06`))
+  events.push(H('pl-es',   'Wielkanoc',                       fd(easter)))
+  events.push(H('pl-em',   'Poniedziałek Wielkanocny',        fd(addDays(easter, 1))))
+  events.push(H('pl-l1',   'Święto Pracy',                    `${Y}-05-01`))
+  events.push(H('pl-k3',   'Święto Konstytucji 3 Maja',       `${Y}-05-03`))
+  events.push(H('pl-ws',   'Zielone Świątki',                 fd(addDays(easter, 49))))
+  events.push(H('pl-bc',   'Boże Ciało',                      fd(addDays(easter, 60))))
+  events.push(H('pl-wn',   'Wniebowzięcie NMP',               `${Y}-08-15`))
+  events.push(H('pl-ws2',  'Wszystkich Świętych',             `${Y}-11-01`))
+  events.push(H('pl-ni',   'Święto Niepodległości',           `${Y}-11-11`))
+  events.push(H('pl-x1',   'Boże Narodzenie',                 `${Y}-12-25`))
+  events.push(H('pl-x2',   'Drugi dzień Bożego Narodzenia',   `${Y}-12-26`))
+
+  // ── Ferie szkolne ──
+  // Ferie zimowe — regional
+  const winterKey = (PL_WINTER[year] && region in PL_WINTER[year]) ? region : 'Pozostałe województwa'
+  if (PL_WINTER[year]?.[winterKey]) {
+    const [ws, we] = PL_WINTER[year][winterKey]
+    events.push(S('pl-winter', `Ferie zimowe (${region})`, ws, we))
+  }
+  // Ferie wiosenne (spring break around Easter) — Wielki Czwartek to Easter Monday
+  events.push(S('pl-spring', 'Ferie wiosenne / Wielkanoc', fd(addDays(easter, -3)), fd(addDays(easter, 1))))
+  // Wakacje letnie
+  events.push(S('pl-summer', 'Wakacje letnie', `${Y}-06-27`, `${Y}-08-31`))
+  // Ferie jesienne (autumn half-term — 2 weeks, dates vary; using typical window)
+  events.push(S('pl-autumn', 'Ferie jesienne', `${Y}-10-27`, `${Y}-11-09`))
+  // Ferie świąteczne (Christmas)
+  events.push(S('pl-xmas',   'Ferie świąteczne', `${Y}-12-23`, `${Y}-12-31`))
+  events.push(S('pl-xjan',   'Ferie świąteczne (styczeń)', `${Y}-01-01`, `${Y}-01-02`))
+
+  // ── E-commerce eventy ──
+  const blackFriday = nthWeekday(year, 11, 5, 4)
+  const cyberMon    = addDays(blackFriday, 3)
+  let advent = new Date(year, 11, 3)
+  while (advent.getDay() !== 0) advent.setDate(advent.getDate() - 1)
+
+  // PL: fixed dates (not floating Sundays like CZ/SK)
+  events.push(E('pl-val',  'Walentynki',          `${Y}-02-13`, `${Y}-02-14`,  'Romantyczne prezenty · Peak 13–14.02'))
+  events.push(E('pl-mom',  'Dzień Matki',          `${Y}-05-24`, `${Y}-05-26`,  'Dzień Matki 26.5 — największy dzień prezentów w PL'))
+  events.push(E('pl-dad',  'Dzień Ojca',           `${Y}-06-21`, `${Y}-06-23`,  'Dzień Ojca 23.6 — prezenty dla tatusiów'))
+  events.push(E('pl-bts',  'Back to School',       `${Y}-08-15`, `${Y}-09-05`,  'Wyprawka szkolna · sezon szkolny'))
+  events.push(E('pl-nik',  'Mikołajki',            `${Y}-12-04`, `${Y}-12-06`,  'Małe prezenty · Mikołajki 6.12'))
+  events.push(E('pl-bf',   'Black Friday',         fd(addDays(blackFriday,-1)), fd(addDays(blackFriday,1)), 'Największa akcja rabatowa roku'))
+  events.push(E('pl-cm',   'Cyber Monday',         fd(cyberMon), fd(cyberMon), 'Online wyprzedaż po Black Friday'))
+  events.push(E('pl-adv',  'Adwent / Boże Narodzenie', fd(advent), `${Y}-12-22`, 'Przedświąteczny sezon · Szczyt e-commerce'))
+  events.push(E('pl-jan',  'Wyprzedaże styczniowe', `${Y}-01-02`, `${Y}-01-15`, 'Post-świąteczne wyprzedaże'))
+  // PL-specific big days
+  events.push(E('pl-wdn',  'Wigilia (Christmas Eve)', `${Y}-12-24`, `${Y}-12-24`, 'Ostatnie zakupy · silný online traffic ráno'))
+  events.push(E('pl-wsz',  'Wszystkich Świętych (prep)', `${Y}-10-27`, `${Y}-11-01`, 'Kwiaty, znicze · sezon nekropolii — offline peak'))
+
+  return events.filter(ev => ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y)
+}
+
 function getEvents(year: number, country: string, region: string): CZEvent[] {
   if (country === 'SK') return getSKEvents(year, region)
+  if (country === 'PL') return getPLEvents(year, region)
   return getCZEvents(year, region)
 }
 
@@ -702,7 +803,7 @@ function DropZone({ file, onFile, label, hint }: DropZoneProps) {
 
 const YEARS=[2024,2025,2026,2027]
 
-type CountryCode = 'CZ' | 'SK'
+type CountryCode = 'CZ' | 'SK' | 'PL'
 
 interface CountryConfig {
   code: CountryCode
@@ -715,6 +816,7 @@ interface CountryConfig {
 const COUNTRIES: CountryConfig[] = [
   { code:'CZ', flag:'🇨🇿', label:'Česko',    regions:['Praha','Střední Čechy','Ostatní'], accentColor:'#3B82F6' },
   { code:'SK', flag:'🇸🇰', label:'Slovensko', regions:['Celé Slovensko'],                  accentColor:'#10B981' },
+  { code:'PL', flag:'🇵🇱', label:'Polska',    regions:['Mazowieckie / Podlaskie','Małopolskie / Śląskie','Pozostałe województwa'], accentColor:'#EF4444' },
 ]
 
 const METRICS_LIST: {key:MetricKey;label:string;color:string}[]=[
