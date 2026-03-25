@@ -493,30 +493,44 @@ async function analyze(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// CHART HOOK
-// Creates and destroys a Chart.js instance when data changes
+// CHART.JS LOADER — CDN, no npm package required
 // ─────────────────────────────────────────────────────────────────────────────
 
-function useChart(deps: unknown[]) {
+const CHARTJS_CDN = 'https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.js'
+let _chartJsPromise: Promise<any> | null = null
+
+function loadChartJs(): Promise<any> {
+  if (typeof window === 'undefined') return Promise.resolve(null)
+  if ((window as any).Chart) return Promise.resolve((window as any).Chart)
+  if (_chartJsPromise) return _chartJsPromise
+  _chartJsPromise = new Promise((resolve, reject) => {
+    const script = document.createElement('script')
+    script.src = CHARTJS_CDN
+    script.onload = () => resolve((window as any).Chart)
+    script.onerror = () => reject(new Error('Failed to load Chart.js from CDN'))
+    document.head.appendChild(script)
+  })
+  return _chartJsPromise
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// CHART HOOK
+// ─────────────────────────────────────────────────────────────────────────────
+
+function useChart(_deps: unknown[]) {
   const ref = useRef<HTMLCanvasElement>(null)
-  const chartRef = useRef<unknown>(null)
+  const chartRef = useRef<any>(null)
 
   const build = useCallback(async (buildFn: (Chart: any) => any) => {
-    // Destroy previous
-    if (chartRef.current) {
-      (chartRef.current as any).destroy()
-      chartRef.current = null
-    }
+    if (chartRef.current) { chartRef.current.destroy(); chartRef.current = null }
     if (!ref.current) return
-    const { Chart, registerables } = await import('chart.js' as string) as any
-    Chart.register(...registerables)
+    const Chart = await loadChartJs()
+    if (!Chart) return
     chartRef.current = buildFn(Chart)
   }, [])
 
   useEffect(() => {
-    return () => {
-      if (chartRef.current) (chartRef.current as any).destroy()
-    }
+    return () => { if (chartRef.current) chartRef.current.destroy() }
   }, [])
 
   return { ref, build }
