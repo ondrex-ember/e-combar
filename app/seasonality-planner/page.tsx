@@ -171,6 +171,108 @@ function getCZEvents(year: number, region: string): CZEvent[] {
   return events.filter(ev => ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y)
 }
 
+
+// ─────────────────────────────────────────────────────────────────────────────
+// SK HOLIDAYS ENGINE
+// ─────────────────────────────────────────────────────────────────────────────
+
+// SK school holidays — Ministerstvo školstva SR (no regional splits)
+const SK_AUTUMN_BREAK: Record<number, [string,string]> = {
+  2024: ['2024-10-28','2024-11-01'],
+  2025: ['2025-10-27','2025-10-31'],
+  2026: ['2026-10-26','2026-10-30'],
+  2027: ['2027-10-25','2027-10-29'],
+}
+const SK_WINTER_BREAK: Record<number, [string,string]> = {
+  2024: ['2024-12-23','2025-01-07'],
+  2025: ['2025-12-22','2026-01-07'],
+  2026: ['2026-12-21','2027-01-08'],
+  2027: ['2027-12-20','2028-01-05'],
+}
+const SK_SPRING_BREAK: Record<number, [string,string]> = {
+  2024: ['2024-02-12','2024-02-16'],
+  2025: ['2025-03-03','2025-03-07'],
+  2026: ['2026-02-09','2026-02-13'],
+  2027: ['2027-03-01','2027-03-05'],
+}
+const SK_EASTER_BREAK_EXTRA_DAYS = 4 // Štedrý deň equivalent — Great Thursday to Easter Monday
+
+function getSKEvents(year: number, _region: string): CZEvent[] {
+  const easter = easterSunday(year)
+  const Y = String(year)
+  const events: CZEvent[] = []
+
+  const H = (id: string, name: string, date: string) =>
+    mkEvent(id, name, 'holiday', date, date, '#EF4444', 'rgba(239,68,68,.15)', 'Štátny sviatok SR')
+  const S = (id: string, name: string, s: string, e: string) =>
+    mkEvent(id, name, 'school', s, e, '#60A5FA', 'rgba(96,165,250,.12)', 'Školské prázdniny')
+  const E = (id: string, name: string, s: string, e: string, desc: string) =>
+    mkEvent(id, name, 'ecommerce', s, e, '#F59E0B', 'rgba(245,158,11,.15)', desc)
+
+  // ── Štátne sviatky SR (15 days) ──
+  events.push(H('sk-ny',   'Nový rok / Deň vzniku SR',         `${Y}-01-01`))
+  events.push(H('sk-ep',   'Traja králi',                       `${Y}-01-06`))
+  events.push(H('sk-gf',   'Veľký piatok',                      fd(addDays(easter, -2))))
+  events.push(H('sk-em',   'Veľkonočný pondelok',               fd(addDays(easter, 1))))
+  events.push(H('sk-l1',   'Sviatok práce',                     `${Y}-05-01`))
+  events.push(H('sk-ve',   'Deň víťazstva',                     `${Y}-05-08`))
+  events.push(H('sk-cy',   'Sviatok Cyrila a Metoda',           `${Y}-07-05`))
+  events.push(H('sk-sn',   'Výročie SNP',                       `${Y}-08-29`))
+  events.push(H('sk-cs',   'Deň Ústavy SR',                     `${Y}-09-01`))
+  events.push(H('sk-7s',   'Sedembolestná Panna Mária',         `${Y}-09-15`))
+  events.push(H('sk-dn',   'Deň všetkých svätých',              `${Y}-11-01`))
+  events.push(H('sk-nf',   'Deň boja za slobodu a demokraciu',  `${Y}-11-17`))
+  events.push(H('sk-xd',   'Štedrý deň',                        `${Y}-12-24`))
+  events.push(H('sk-x1',   '1. sviatok vianočný',               `${Y}-12-25`))
+  events.push(H('sk-x2',   '2. sviatok vianočný',               `${Y}-12-26`))
+
+  // ── Školské prázdniny ──
+  events.push(S('sk-jan',   'Polročné prázdniny', `${Y}-01-31`, `${Y}-01-31`))
+  if (SK_SPRING_BREAK[year]) {
+    const [ss,se]=SK_SPRING_BREAK[year]
+    events.push(S('sk-spring','Jarné prázdniny', ss, se))
+  }
+  events.push(S('sk-easter','Veľkonočné prázdniny', fd(addDays(easter,-3)), fd(addDays(easter,1))))
+  events.push(S('sk-summer','Letné prázdniny', `${Y}-07-01`, `${Y}-08-31`))
+  if (SK_AUTUMN_BREAK[year]) {
+    const [as,ae]=SK_AUTUMN_BREAK[year]
+    events.push(S('sk-autumn','Jesenné prázdniny', as, ae))
+  }
+  if (SK_WINTER_BREAK[year]) {
+    const [ws,we]=SK_WINTER_BREAK[year]
+    events.push(S('sk-winter','Vianočné prázdniny', ws, we))
+  }
+
+  // ── E-commerce eventy ──
+  const motherDay   = nthWeekday(year, 5, 0, 2)
+  const fatherDay   = nthWeekday(year, 6, 0, 3)
+  const blackFriday = nthWeekday(year, 11, 5, 4)
+  const cyberMon    = addDays(blackFriday, 3)
+  let advent = new Date(year, 11, 3)
+  while (advent.getDay() !== 0) advent.setDate(advent.getDate() - 1)
+
+  events.push(E('sk-val',  'Valentín',        `${Y}-02-13`, `${Y}-02-14`,  'Romantické darčeky · Peak 13–14. 2.'))
+  events.push(E('sk-mom',  'Deň matiek',      fd(addDays(motherDay,-3)), fd(motherDay), 'Darčeky pre mamičky'))
+  events.push(E('sk-dad',  'Deň otcov',       fd(addDays(fatherDay,-3)), fd(fatherDay), 'Darčeky pre otcov'))
+  events.push(E('sk-bts',  'Back to School',  `${Y}-08-20`, `${Y}-09-10`,  'Školské potreby · Začiatok sezóny'))
+  events.push(E('sk-mik',  'Mikuláš',         `${Y}-12-04`, `${Y}-12-06`,  'Malé darčeky · Začiatok vianočnej sezóny'))
+  events.push(E('sk-bf',   'Black Friday',    fd(addDays(blackFriday,-1)), fd(addDays(blackFriday,1)), 'Najväčšia zľavová akcia roka'))
+  events.push(E('sk-cm',   'Cyber Monday',    fd(cyberMon), fd(cyberMon), 'Online výpredaj po Black Friday'))
+  events.push(E('sk-adv',  'Advent',          fd(advent),  `${Y}-12-22`,   'Predvianočná sezóna · Vrchol e-commerce'))
+  events.push(E('sk-jan',  'Januárový výpredaj', `${Y}-01-02`, `${Y}-01-15`, 'Post-vianočné výpredaje'))
+
+  return events.filter(ev => ev.startDate.slice(0,4) === Y || ev.endDate.slice(0,4) === Y)
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// UNIFIED EVENT DISPATCHER
+// ─────────────────────────────────────────────────────────────────────────────
+
+function getEvents(year: number, country: string, region: string): CZEvent[] {
+  if (country === 'SK') return getSKEvents(year, region)
+  return getCZEvents(year, region)
+}
+
 // ─────────────────────────────────────────────────────────────────────────────
 // CSV PARSER (same logic as performance-predictor)
 // ─────────────────────────────────────────────────────────────────────────────
@@ -599,7 +701,22 @@ function DropZone({ file, onFile, label, hint }: DropZoneProps) {
 // ─────────────────────────────────────────────────────────────────────────────
 
 const YEARS=[2024,2025,2026,2027]
-const REGIONS=['Praha','Střední Čechy','Ostatní']
+
+type CountryCode = 'CZ' | 'SK'
+
+interface CountryConfig {
+  code: CountryCode
+  flag: string
+  label: string
+  regions: string[]
+  accentColor: string
+}
+
+const COUNTRIES: CountryConfig[] = [
+  { code:'CZ', flag:'🇨🇿', label:'Česko',    regions:['Praha','Střední Čechy','Ostatní'], accentColor:'#3B82F6' },
+  { code:'SK', flag:'🇸🇰', label:'Slovensko', regions:['Celé Slovensko'],                  accentColor:'#10B981' },
+]
+
 const METRICS_LIST: {key:MetricKey;label:string;color:string}[]=[
   {key:'convValue',label:'Conv. Value',color:'#F472B6'},
   {key:'roas',     label:'ROAS',       color:'#34D399'},
@@ -608,15 +725,24 @@ const METRICS_LIST: {key:MetricKey;label:string;color:string}[]=[
 ]
 
 export default function SeasonalityPlannerPage() {
-  const [year,   setYear]   = useState(new Date().getFullYear() <= 2027 ? new Date().getFullYear() : 2026)
-  const [region, setRegion] = useState('Praha')
-  const [metric, setMetric] = useState<MetricKey>('convValue')
-  const [csvRows,setCsvRows]= useState<DayRow[]|null>(null)
-  const [csvFile,setCsvFile]= useState('')
-  const [csvErr, setCsvErr] = useState('')
-  const [hoverDay,setHoverDay]=useState<DayData|null>(null)
+  const [year,    setYear]    = useState(new Date().getFullYear() <= 2027 ? new Date().getFullYear() : 2026)
+  const [country, setCountry] = useState<CountryCode>('CZ')
+  const [region,  setRegion]  = useState('Praha')
+  const [metric,  setMetric]  = useState<MetricKey>('convValue')
+  const [csvRows, setCsvRows] = useState<DayRow[]|null>(null)
+  const [csvFile, setCsvFile] = useState('')
+  const [csvErr,  setCsvErr]  = useState('')
+  const [hoverDay,setHoverDay]= useState<DayData|null>(null)
 
-  const events  = useMemo(()=>getCZEvents(year,region),[year,region])
+  const currentCountry = COUNTRIES.find(c=>c.code===country) ?? COUNTRIES[0]
+
+  const handleCountry = (code: CountryCode) => {
+    setCountry(code)
+    const cfg = COUNTRIES.find(c=>c.code===code)
+    if (cfg) setRegion(cfg.regions[0])
+  }
+
+  const events  = useMemo(()=>getEvents(year,country,region),[year,country,region])
   const dayMap  = useMemo(()=>buildDayMap(year,csvRows,events),[year,csvRows,events])
   const lifts   = useMemo(()=>computeEventLifts(events,dayMap,metric),[events,dayMap,metric])
 
@@ -647,11 +773,21 @@ export default function SeasonalityPlannerPage() {
             <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-amber-600 to-orange-600 flex items-center justify-center text-sm">📅</div>
             <div>
               <div className="font-bold text-sm tracking-tight">Seasonality Planner</div>
-              <div className="text-slate-500 text-[11px]">CZ holidays + school breaks + e-commerce events · Google Ads overlay</div>
+              <div className="text-slate-500 text-[11px]">{currentCountry.flag} {currentCountry.label} · Holidays + school breaks + e-commerce · Google Ads overlay</div>
             </div>
           </div>
 
           <div className="flex items-center gap-3 flex-wrap">
+            {/* Country picker */}
+            <div className="flex rounded-lg border border-slate-800 overflow-hidden">
+              {COUNTRIES.map(c=>(
+                <button key={c.code} onClick={()=>handleCountry(c.code)}
+                  className={`px-3 py-1.5 text-xs font-bold transition-all flex items-center gap-1.5 ${country===c.code?'text-white':'text-slate-500 hover:text-slate-300'}`}
+                  style={country===c.code?{backgroundColor:c.accentColor+'30',color:c.accentColor}:undefined}>
+                  <span>{c.flag}</span>{c.label}
+                </button>
+              ))}
+            </div>
             {/* Year picker */}
             <div className="flex rounded-lg border border-slate-800 overflow-hidden">
               {YEARS.map(y=>(
@@ -661,15 +797,18 @@ export default function SeasonalityPlannerPage() {
                 </button>
               ))}
             </div>
-            {/* Region picker */}
+            {/* Region picker — only show if country has multiple regions */}
+            {currentCountry.regions.length > 1 && (
             <div className="flex rounded-lg border border-slate-800 overflow-hidden">
-              {REGIONS.map(r=>(
+              {currentCountry.regions.map(r=>(
                 <button key={r} onClick={()=>setRegion(r)}
-                  className={`px-3 py-1.5 text-xs font-bold transition-all ${region===r?'bg-blue-700 text-white':'text-slate-500 hover:text-slate-300'}`}>
+                  className={`px-3 py-1.5 text-xs font-bold transition-all ${region===r?'text-white':'text-slate-500 hover:text-slate-300'}`}
+                  style={region===r?{backgroundColor:currentCountry.accentColor+'30',color:currentCountry.accentColor}:undefined}>
                   {r}
                 </button>
               ))}
             </div>
+            )}
             {/* Metric picker */}
             <div className="flex rounded-lg border border-slate-800 overflow-hidden">
               {METRICS_LIST.map(m=>(
