@@ -10,6 +10,10 @@ export default function FeedFinderPage() {
     const [results, setResults] = useState<FeedResult[]>([]);
     const [logs, setLogs] = useState<string[]>([]);
     
+    // Nové state pro manuální vložení feedu
+    const [manualFeedUrl, setManualFeedUrl] = useState('');
+    const [isSavingManual, setIsSavingManual] = useState(false);
+    
     const logsEndRef = useRef<HTMLDivElement>(null);
     const stopScanRef = useRef<boolean>(false);
 
@@ -104,6 +108,39 @@ export default function FeedFinderPage() {
         setIsLoading(false);
     };
 
+    // Nová funkce pro uložení manuálně zadaného feedu
+    const saveManualFeed = async () => {
+        if (!manualFeedUrl) return;
+        setIsSavingManual(true);
+        
+        let finalUrl = manualFeedUrl.trim();
+        if (!finalUrl.startsWith('http')) {
+            finalUrl = 'https://' + finalUrl;
+        }
+
+        try {
+            // Extrahujeme doménu přímo z vložené URL
+            const urlObj = new URL(finalUrl);
+            const domain = `${urlObj.protocol}//${urlObj.hostname}`;
+            const contentType = finalUrl.toLowerCase().endsWith('.csv') ? 'text/csv' : 'application/xml';
+
+            await fetch('/api/save-feed', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ domain: domain, feed_url: finalUrl, content_type: contentType })
+            });
+
+            // Přidáme do výsledků, aby to bylo hned vidět v UI
+            setResults(prev => [{ url: finalUrl, source: 'Manual', contentType: 'Manuální vstup' }, ...prev]);
+            addLog(`[💾 ULOŽENO] Manuálně přidán feed: ${finalUrl}`);
+            setManualFeedUrl(''); // Vyčištění pole po uložení
+        } catch (error) {
+            addLog(`[❌ CHYBA] Neplatná URL nebo chyba uložení: ${manualFeedUrl}`);
+        } finally {
+            setIsSavingManual(false);
+        }
+    };
+
     return (
         <div className="grid grid-cols-1 md:grid-cols-2 gap-8 p-8 max-w-7xl mx-auto font-inter mt-16 text-slate-900">
             {/* LEVÝ PANEL - TEXTY */}
@@ -154,13 +191,36 @@ export default function FeedFinderPage() {
                     )}
                 </div>
 
+                {/* MANUÁLNÍ ULOŽENÍ FEEDU */}
+                <div className="mt-4 pt-4 border-t border-slate-700">
+                    <h3 className="text-sm font-semibold text-slate-400 mb-2 uppercase tracking-wider">Máte přímou URL feedu?</h3>
+                    <div className="flex gap-2">
+                        <input 
+                            type="text" 
+                            placeholder="https://eshop.cz/feed.xml" 
+                            className="p-3 bg-slate-800 border border-slate-700 rounded-lg text-white outline-none w-full text-sm focus:border-blue-500"
+                            value={manualFeedUrl}
+                            onChange={(e) => setManualFeedUrl(e.target.value)}
+                            onKeyDown={(e) => e.key === 'Enter' && !isSavingManual && saveManualFeed()}
+                        />
+                        <button 
+                            onClick={saveManualFeed} 
+                            disabled={isSavingManual || !manualFeedUrl} 
+                            className="px-4 py-3 bg-blue-500 text-white text-sm font-bold rounded-lg hover:bg-blue-600 disabled:bg-slate-700 disabled:text-slate-500 whitespace-nowrap transition-colors"
+                        >
+                            {isSavingManual ? 'Ukládám...' : 'Uložit feed'}
+                        </button>
+                    </div>
+                </div>
+
                 {logs.length > 0 && (
                     <div className="mt-4 bg-black border border-green-900 p-4 rounded-lg h-72 overflow-y-auto font-mono text-sm text-green-500 shadow-inner">
                         {logs.map((log, idx) => (
                             <div key={idx} className={
                                 log.includes('ÚLOVĚK') ? 'text-yellow-400 font-bold py-1' : 
+                                log.includes('ULOŽENO') ? 'text-blue-400 font-bold py-1' :
                                 log.includes('SOFT 404') ? 'text-orange-400 py-0.5' :
-                                log.includes('🛑') ? 'text-red-400' : 'opacity-70'
+                                log.includes('🛑') || log.includes('CHYBA') ? 'text-red-400' : 'opacity-70'
                             }>
                                 {log}
                             </div>
@@ -173,7 +233,7 @@ export default function FeedFinderPage() {
                     <div className="mt-4 space-y-4">
                         <h3 className="text-xl text-green-400 border-b border-green-900 pb-2">Nalezené feedy:</h3>
                         {results.map((item, idx) => (
-                            <div key={idx} className="bg-white/5 p-4 rounded-lg border-l-4 border-yellow-400 flex flex-col gap-1">
+                            <div key={idx} className={`bg-white/5 p-4 rounded-lg border-l-4 flex flex-col gap-1 ${item.source === 'Manual' ? 'border-blue-500' : 'border-yellow-400'}`}>
                                 <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline break-all font-semibold">
                                     {item.url}
                                 </a>
