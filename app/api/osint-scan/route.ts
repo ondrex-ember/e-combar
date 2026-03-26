@@ -22,7 +22,7 @@ export async function GET(req: Request) {
                     foundLinks.add(match[1]);
                 }
                 // Hledáme cokoliv v robots.txt, co končí na .xml nebo .csv
-                const fileMatches = robotsText.matchAll(/(/[^\s]+\.(xml|csv))/gi);
+                const fileMatches = robotsText.matchAll(/(\/[^\s]+\.(xml|csv))/gi);
                 for (const match of fileMatches) {
                     foundLinks.add(targetUrl + match[1]);
                 }
