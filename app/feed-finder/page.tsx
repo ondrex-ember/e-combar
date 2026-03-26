@@ -10,7 +10,7 @@ export default function FeedFinderPage() {
     const [results, setResults] = useState<FeedResult[]>([]);
     const [logs, setLogs] = useState<string[]>([]);
     
-    // Nové state pro manuální vložení feedu
+    // State pro manuální vložení feedu
     const [manualFeedUrl, setManualFeedUrl] = useState('');
     const [isSavingManual, setIsSavingManual] = useState(false);
     
@@ -65,10 +65,43 @@ export default function FeedFinderPage() {
         setLogs([]);
         addLog(`[SYSTEM] Inicializace skeneru pro: ${targetUrl}`);
 
-        const pathsToCheck = generatePaths();
-        addLog(`[SYSTEM] Vygenerováno ${pathsToCheck.length} cest.`);
+        // 🕵️ FÁZE 1: OSINT Analýza (robots.txt & zdrojový kód)
+        addLog(`[SYSTEM] Fáze 1: OSINT Analýza (robots.txt & HTML DOM)...`);
+        try {
+            const osintRes = await fetch(`/api/osint-scan?url=${encodeURIComponent(targetUrl)}`);
+            const osintData = await osintRes.json();
+            
+            if (osintData.links && osintData.links.length > 0) {
+                for (const link of osintData.links) {
+                    if (stopScanRef.current) break;
+                    
+                    // Ověříme, jestli nalezený odkaz je skutečně živý feed
+                    const verifyRes = await fetch(`/api/check-url?url=${encodeURIComponent(link)}`);
+                    const verifyData = await verifyRes.json();
 
-        const batchSize = 3; // Sníženo pro větší nenápadnost
+                    if (verifyData.isLive) {
+                        addLog(`[🕵️ OSINT NÁLEZ] Extrahováno ze zdroje: ${link}`);
+                        setResults(prev => [...prev, { url: link, source: 'OSINT', contentType: verifyData.contentType }]);
+                        
+                        // Uložení do DB
+                        fetch('/api/save-feed', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ domain: targetUrl, feed_url: link, content_type: verifyData.contentType })
+                        }).catch(() => {});
+                    }
+                }
+            } else {
+                addLog(`[SKIP] OSINT nenašel žádné viditelné stopy.`);
+            }
+        } catch (e) {
+            addLog(`[FAIL] OSINT analýza selhala. API endpoint chybí nebo neodpověděl.`);
+        }
+
+        // 💥 FÁZE 2: Brute-force (Slovníkový útok)
+        addLog(`[SYSTEM] Fáze 2: Hluboký sken (Brute-force) standardních cest...`);
+        const pathsToCheck = generatePaths();
+        const batchSize = 3; 
         
         for (let i = 0; i < pathsToCheck.length; i += batchSize) {
             if (stopScanRef.current) break;
@@ -81,17 +114,20 @@ export default function FeedFinderPage() {
                     const data = await res.json();
                     
                     if (data.isLive) {
-                        addLog(`[🔥 ÚLOVĚK] Nalezen: ${path}`);
-                        setResults(prev => [...prev, { url: fullUrl, source: 'Combinator', contentType: data.contentType }]);
-                        
-                        // Uložení do DB
-                        fetch('/api/save-feed', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({ domain: targetUrl, feed_url: fullUrl, content_type: data.contentType })
-                        }).catch(() => {});
+                        // Kontrola, abychom do UI nepřidali to, co už našel OSINT v prvním kroku
+                        setResults(prev => {
+                            if (!prev.some(p => p.url === fullUrl)) {
+                                addLog(`[🔥 ÚLOVĚK] Nalezeno slovníkovým útokem: ${path}`);
+                                fetch('/api/save-feed', {
+                                    method: 'POST',
+                                    headers: { 'Content-Type': 'application/json' },
+                                    body: JSON.stringify({ domain: targetUrl, feed_url: fullUrl, content_type: data.contentType })
+                                }).catch(() => {});
+                                return [...prev, { url: fullUrl, source: 'Combinator', contentType: data.contentType }];
+                            }
+                            return prev;
+                        });
                     } else if (data.status === 200) {
-                        // Přidána detekce Soft 404 pro lepší UI feedback
                         addLog(`[⚠️ SOFT 404] ${path} (Vrátil 200, ale je to web)`);
                     } else {
                         addLog(`[SKIP] ${path} -> ${data.status || '404'}`);
@@ -100,7 +136,6 @@ export default function FeedFinderPage() {
                     addLog(`[FAIL] ${path} (Server Error)`);
                 }
             }));
-            // Pauza mezi dávkami pro plynulost
             await new Promise(r => setTimeout(r, 100));
         }
 
@@ -108,7 +143,7 @@ export default function FeedFinderPage() {
         setIsLoading(false);
     };
 
-    // Nová funkce pro uložení manuálně zadaného feedu
+    // Funkce pro uložení manuálně zadaného feedu
     const saveManualFeed = async () => {
         if (!manualFeedUrl) return;
         setIsSavingManual(true);
@@ -119,7 +154,6 @@ export default function FeedFinderPage() {
         }
 
         try {
-            // Extrahujeme doménu přímo z vložené URL
             const urlObj = new URL(finalUrl);
             const domain = `${urlObj.protocol}//${urlObj.hostname}`;
             const contentType = finalUrl.toLowerCase().endsWith('.csv') ? 'text/csv' : 'application/xml';
@@ -130,10 +164,9 @@ export default function FeedFinderPage() {
                 body: JSON.stringify({ domain: domain, feed_url: finalUrl, content_type: contentType })
             });
 
-            // Přidáme do výsledků, aby to bylo hned vidět v UI
             setResults(prev => [{ url: finalUrl, source: 'Manual', contentType: 'Manuální vstup' }, ...prev]);
             addLog(`[💾 ULOŽENO] Manuálně přidán feed: ${finalUrl}`);
-            setManualFeedUrl(''); // Vyčištění pole po uložení
+            setManualFeedUrl(''); 
         } catch (error) {
             addLog(`[❌ CHYBA] Neplatná URL nebo chyba uložení: ${manualFeedUrl}`);
         } finally {
@@ -152,7 +185,7 @@ export default function FeedFinderPage() {
                 <div className="mt-6 p-6 bg-slate-100 rounded-lg border-l-4 border-slate-900 shadow-sm">
                     <p className="text-slate-800 font-semibold mb-2">Jak vzniká zranitelnost?</p>
                     <p className="text-slate-600">
-                        Většina menších a středních e-shopů tyto exportní URL adresy nijak nechrání tokenem ani heslem. Každý, kdo tuto URL odhalí, má přístup k "živému ceníku" a interním informacím e-shopu. Nástroj výše používá slovníkový útok (brute-force) na standardní cesty e-shopových platforem a hledá nepřipnuté exporty.
+                        Většina menších a středních e-shopů tyto exportní URL adresy nijak nechrání tokenem ani heslem. Každý, kdo tuto URL odhalí, má přístup k "živému ceníku" a interním informacím e-shopu. Náš skener nejprve provádí tichou OSINT analýzu kódu e-shopu a následně používá slovníkový útok.
                     </p>
                 </div>
                 
@@ -162,7 +195,7 @@ export default function FeedFinderPage() {
                     <div>site:*.sk inurl:zbozi filetype:xml</div>
                     <div>inurl:google-shopping filetype:xml</div>
                 </div>
-                <p className="mt-2 text-slate-600 text-sm">Využití pokročilých operátorů vyhledávače Google.</p>
+                <p className="mt-2 text-slate-600 text-sm">Využití pokročilých operátorů vyhledávače Google v případě, že automatizovaný sken selže.</p>
 
                 <div className="mt-8 bg-yellow-50 border-l-4 border-yellow-400 p-4 text-sm text-slate-700">
                     <strong>Bezpečnostní riziko:</strong> Pokud feed není chráněn tokenem, kdokoliv může sledovat vaše ceny a skladové zásoby v reálném čase.
@@ -218,6 +251,7 @@ export default function FeedFinderPage() {
                         {logs.map((log, idx) => (
                             <div key={idx} className={
                                 log.includes('ÚLOVĚK') ? 'text-yellow-400 font-bold py-1' : 
+                                log.includes('OSINT NÁLEZ') ? 'text-purple-400 font-bold py-1' :
                                 log.includes('ULOŽENO') ? 'text-blue-400 font-bold py-1' :
                                 log.includes('SOFT 404') ? 'text-orange-400 py-0.5' :
                                 log.includes('🛑') || log.includes('CHYBA') ? 'text-red-400' : 'opacity-70'
@@ -232,14 +266,29 @@ export default function FeedFinderPage() {
                 {results.length > 0 && (
                     <div className="mt-4 space-y-4">
                         <h3 className="text-xl text-green-400 border-b border-green-900 pb-2">Nalezené feedy:</h3>
-                        {results.map((item, idx) => (
-                            <div key={idx} className={`bg-white/5 p-4 rounded-lg border-l-4 flex flex-col gap-1 ${item.source === 'Manual' ? 'border-blue-500' : 'border-yellow-400'}`}>
-                                <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline break-all font-semibold">
-                                    {item.url}
-                                </a>
-                                <span className="text-xs text-slate-400 uppercase tracking-widest">{item.contentType || 'Neznámý formát'}</span>
-                            </div>
-                        ))}
+                        {results.map((item, idx) => {
+                            let borderColor = 'border-slate-400';
+                            if (item.source === 'Manual') borderColor = 'border-blue-500';
+                            if (item.source === 'OSINT') borderColor = 'border-purple-500';
+                            if (item.source === 'Combinator') borderColor = 'border-yellow-400';
+
+                            return (
+                                <div key={idx} className={`bg-white/5 p-4 rounded-lg border-l-4 flex flex-col gap-1 ${borderColor}`}>
+                                    <div className="flex justify-between items-start">
+                                        <a href={item.url} target="_blank" rel="noreferrer" className="text-blue-400 hover:underline break-all font-semibold pr-4">
+                                            {item.url}
+                                        </a>
+                                        <span className={`text-[10px] font-bold px-2 py-1 rounded-sm uppercase tracking-wider bg-black/50 ${
+                                            item.source === 'OSINT' ? 'text-purple-400' : 
+                                            item.source === 'Manual' ? 'text-blue-400' : 'text-yellow-400'
+                                        }`}>
+                                            {item.source}
+                                        </span>
+                                    </div>
+                                    <span className="text-xs text-slate-400 uppercase tracking-widest mt-1">{item.contentType || 'Neznámý formát'}</span>
+                                </div>
+                            );
+                        })}
                     </div>
                 )}
             </div>
