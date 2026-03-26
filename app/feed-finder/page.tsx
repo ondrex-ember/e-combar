@@ -10,6 +10,9 @@ export default function FeedFinderPage() {
     const [results, setResults] = useState<FeedResult[]>([]);
     const [logs, setLogs] = useState<string[]>([]);
     
+    // Nový state pro rychlost skenování (výchozí je bezpečný Stealth)
+    const [scanSpeed, setScanSpeed] = useState<'stealth' | 'fast'>('stealth');
+    
     // State pro manuální vložení feedu
     const [manualFeedUrl, setManualFeedUrl] = useState('');
     const [isSavingManual, setIsSavingManual] = useState(false);
@@ -63,7 +66,14 @@ export default function FeedFinderPage() {
         stopScanRef.current = false;
         setResults([]);
         setLogs([]);
+        
+        // Nastavení parametrů podle zvoleného režimu
+        const batchSize = scanSpeed === 'fast' ? 3 : 1;
+        const delayMs = scanSpeed === 'fast' ? 100 : 600;
+        const modeName = scanSpeed === 'fast' ? '🚀 Rychlý (Kulomet)' : '🥷 Stealth (Bezpečný)';
+        
         addLog(`[SYSTEM] Inicializace skeneru pro: ${targetUrl}`);
+        addLog(`[SYSTEM] Zvolený režim: ${modeName}`);
 
         // 🕵️ FÁZE 1: OSINT Analýza (robots.txt & zdrojový kód)
         addLog(`[SYSTEM] Fáze 1: OSINT Analýza (robots.txt & HTML DOM)...`);
@@ -75,7 +85,6 @@ export default function FeedFinderPage() {
                 for (const link of osintData.links) {
                     if (stopScanRef.current) break;
                     
-                    // Ověříme, jestli nalezený odkaz je skutečně živý feed
                     const verifyRes = await fetch(`/api/check-url?url=${encodeURIComponent(link)}`);
                     const verifyData = await verifyRes.json();
 
@@ -83,7 +92,6 @@ export default function FeedFinderPage() {
                         addLog(`[🕵️ OSINT NÁLEZ] Extrahováno ze zdroje: ${link}`);
                         setResults(prev => [...prev, { url: link, source: 'OSINT', contentType: verifyData.contentType }]);
                         
-                        // Uložení do DB
                         fetch('/api/save-feed', {
                             method: 'POST',
                             headers: { 'Content-Type': 'application/json' },
@@ -101,7 +109,6 @@ export default function FeedFinderPage() {
         // 💥 FÁZE 2: Brute-force (Slovníkový útok)
         addLog(`[SYSTEM] Fáze 2: Hluboký sken (Brute-force) standardních cest...`);
         const pathsToCheck = generatePaths();
-        const batchSize = 3; 
         
         for (let i = 0; i < pathsToCheck.length; i += batchSize) {
             if (stopScanRef.current) break;
@@ -114,7 +121,6 @@ export default function FeedFinderPage() {
                     const data = await res.json();
                     
                     if (data.isLive) {
-                        // Kontrola, abychom do UI nepřidali to, co už našel OSINT v prvním kroku
                         setResults(prev => {
                             if (!prev.some(p => p.url === fullUrl)) {
                                 addLog(`[🔥 ÚLOVĚK] Nalezeno slovníkovým útokem: ${path}`);
@@ -136,14 +142,15 @@ export default function FeedFinderPage() {
                     addLog(`[FAIL] ${path} (Server Error)`);
                 }
             }));
-            await new Promise(r => setTimeout(r, 100));
+            
+            // Aplikace zpoždění podle zvoleného režimu
+            await new Promise(r => setTimeout(r, delayMs));
         }
 
         addLog(`[SYSTEM] Hotovo.`);
         setIsLoading(false);
     };
 
-    // Funkce pro uložení manuálně zadaného feedu
     const saveManualFeed = async () => {
         if (!manualFeedUrl) return;
         setIsSavingManual(true);
@@ -214,6 +221,28 @@ export default function FeedFinderPage() {
                     onChange={(e) => setUrl(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && !isLoading && runScanner()}
                 />
+
+                {/* PŘEPÍNAČ REŽIMU */}
+                <div className="flex gap-2 bg-slate-800 p-1 rounded-lg">
+                    <button 
+                        onClick={() => setScanSpeed('stealth')}
+                        disabled={isLoading}
+                        className={`flex-1 py-2 px-4 rounded-md text-sm font-bold transition-all ${
+                            scanSpeed === 'stealth' ? 'bg-purple-600 text-white shadow-md' : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                        🥷 Stealth (Bezpečný)
+                    </button>
+                    <button 
+                        onClick={() => setScanSpeed('fast')}
+                        disabled={isLoading}
+                        className={`flex-1 py-2 px-4 rounded-md text-sm font-bold transition-all ${
+                            scanSpeed === 'fast' ? 'bg-orange-500 text-white shadow-md' : 'text-slate-400 hover:text-white'
+                        }`}
+                    >
+                        🚀 Rychlý (Kulomet)
+                    </button>
+                </div>
                 
                 <div className="flex gap-4">
                     <button onClick={runScanner} disabled={isLoading} className="flex-1 p-4 bg-green-400 text-slate-900 font-bold rounded-lg hover:bg-green-500 disabled:bg-slate-700">
