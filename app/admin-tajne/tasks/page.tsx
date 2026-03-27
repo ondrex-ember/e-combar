@@ -152,7 +152,7 @@ function MonoLabel({ children }: { children: React.ReactNode }) {
     <span style={{
       fontFamily: 'var(--font-mono, monospace)', fontSize: 10,
       textTransform: 'uppercase', letterSpacing: '0.09em',
-      color: 'var(--color-text-tertiary)', fontWeight: 500,
+      color: '#64748b', fontWeight: 500,
     }}>{children}</span>
   )
 }
@@ -160,8 +160,8 @@ function MonoLabel({ children }: { children: React.ReactNode }) {
 function PanelCard({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) {
   return (
     <div style={{
-      background: 'var(--color-background-primary)',
-      border: '0.5px solid var(--color-border-tertiary)',
+      background: '#1e293b',
+      border: '0.5px solid #1e293b',
       borderRadius: 12, padding: '1rem',
       ...style,
     }}>{children}</div>
@@ -172,7 +172,7 @@ function PanelHeader({ title, action }: { title: string; action?: React.ReactNod
   return (
     <div style={{
       display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      marginBottom: '0.875rem', borderBottom: '0.5px solid var(--color-border-tertiary)',
+      marginBottom: '0.875rem', borderBottom: '0.5px solid #1e293b',
       paddingBottom: '0.75rem',
     }}>
       <MonoLabel>{title}</MonoLabel>
@@ -185,9 +185,9 @@ function SmallBtn({ onClick, children, color }: { onClick: () => void; children:
   return (
     <button onClick={onClick} style={{
       fontFamily: 'var(--font-mono, monospace)', fontSize: 10,
-      background: 'none', border: '0.5px solid var(--color-border-secondary)',
+      background: 'none', border: '0.5px solid #334155',
       borderRadius: 8, padding: '3px 10px', cursor: 'pointer',
-      color: color ?? 'var(--color-text-secondary)',
+      color: color ?? '#94a3b8',
     }}>{children}</button>
   )
 }
@@ -229,19 +229,19 @@ function ProjectPicker({
     fontFamily: 'var(--font-mono, monospace)', fontSize: 11,
     padding: '4px 12px', borderRadius: 20, cursor: 'pointer', border: 'none',
     background: active ? C.g900 : 'transparent',
-    color: active ? C.g50 : 'var(--color-text-secondary)',
-    outline: active ? 'none' : '0.5px solid var(--color-border-secondary)',
+    color: active ? C.g50 : '#94a3b8',
+    outline: active ? 'none' : '0.5px solid #334155',
   })
 
   return (
     <div style={{ padding: '1.5rem 1rem' }}>
       {/* Header */}
-      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', marginBottom: '1.25rem', borderBottom: '0.5px solid var(--color-border-tertiary)', paddingBottom: '0.875rem' }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', marginBottom: '1.25rem', borderBottom: '0.5px solid #1e293b', paddingBottom: '0.875rem' }}>
         <div>
-          <div style={{ fontFamily: 'Georgia, serif', fontSize: 20, fontWeight: 700, color: 'var(--color-text-primary)' }}>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 20, fontWeight: 700, color: '#e2e8f0' }}>
             E-com<span style={{ color: C.a400 }}>Bar</span>
           </div>
-          <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+          <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
             Operations / Tasks
           </div>
         </div>
@@ -250,19 +250,19 @@ function ProjectPicker({
             placeholder="search projects..."
             value={search}
             onChange={e => setSearch(e.target.value)}
-            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 10px', background: 'transparent', color: 'var(--color-text-primary)', width: 180 }}
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 10px', background: 'transparent', color: '#e2e8f0', width: 180 }}
           />
-          <select value={sort} onChange={e => setSort(e.target.value as typeof sort)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 8px', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+          <select value={sort} onChange={e => setSort(e.target.value as typeof sort)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 8px', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
             <option value="updated">last updated</option>
             <option value="name">name</option>
             <option value="due">due date</option>
             <option value="status">status</option>
           </select>
-          <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', color: 'var(--color-text-secondary)' }}>
+          <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', color: '#94a3b8' }}>
             import csv
             <input type="file" accept=".csv" onChange={onImport} style={{ display: 'none' }} />
           </label>
-          <button onClick={onExport} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', background: 'transparent', color: 'var(--color-text-secondary)' }}>export csv</button>
+          <button onClick={onExport} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', background: 'transparent', color: '#94a3b8' }}>export csv</button>
           <button onClick={onNew} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', padding: '6px 16px', borderRadius: 8, cursor: 'pointer', fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
             + new project
           </button>
@@ -272,13 +272,13 @@ function ProjectPicker({
       {/* Stats */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 8, marginBottom: '1.25rem' }}>
         {([
-          { label: 'projects',  val: stats.total,     color: 'var(--color-text-primary)' },
+          { label: 'projects',  val: stats.total,     color: '#e2e8f0' },
           { label: 'active',    val: stats.active,    color: C.t400 },
           { label: 'overdue',   val: stats.overdue,   color: C.c400 },
           { label: 'completed', val: stats.completed, color: C.a400 },
         ] as const).map(s => (
-          <div key={s.label} style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px 14px' }}>
-            <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>{s.label}</div>
+          <div key={s.label} style={{ background: '#0f172a', borderRadius: 8, padding: '10px 14px' }}>
+            <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', marginBottom: 3 }}>{s.label}</div>
             <div style={{ fontSize: 22, fontWeight: 500, color: s.color, lineHeight: 1 }}>{s.val}</div>
           </div>
         ))}
@@ -286,7 +286,7 @@ function ProjectPicker({
 
       {/* Filter chips */}
       <div style={{ display: 'flex', gap: 6, marginBottom: '1.25rem', flexWrap: 'wrap', alignItems: 'center' }}>
-        <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginRight: 4 }}>status</span>
+        <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', marginRight: 4 }}>status</span>
         {(['all','active','draft','inactive','completed'] as const).map(f => (
           <button key={f} style={chipStyle(filter === f)} onClick={() => setFilter(f)}>{f}</button>
         ))}
@@ -294,39 +294,39 @@ function ProjectPicker({
 
       {/* Grid */}
       {loading ? (
-        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--color-text-tertiary)' }}>loading projects...</div>
+        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: '#64748b' }}>loading projects...</div>
       ) : filtered.length === 0 ? (
-        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--color-text-tertiary)' }}>no projects found</div>
+        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: '#64748b' }}>no projects found</div>
       ) : (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
           {filtered.map(p => {
             const overdue = isOverdue(p.due_date, p.status)
             return (
               <div key={p.id} onClick={() => onSelect(p)} style={{
-                background: 'var(--color-background-primary)',
-                border: '0.5px solid var(--color-border-tertiary)',
+                background: '#1e293b',
+                border: '0.5px solid #1e293b',
                 borderRadius: 12, padding: '1rem 1.1rem',
                 cursor: 'pointer', transition: 'border-color 0.15s',
               }}
-                onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--color-border-primary)')}
-                onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--color-border-tertiary)')}
+                onMouseEnter={e => (e.currentTarget.style.borderColor = '#475569')}
+                onMouseLeave={e => (e.currentTarget.style.borderColor = '#1e293b')}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
-                  <div style={{ fontSize: 14, fontWeight: 500, color: 'var(--color-text-primary)', lineHeight: 1.3, maxWidth: 180 }}>{p.name}</div>
+                  <div style={{ fontSize: 14, fontWeight: 500, color: '#e2e8f0', lineHeight: 1.3, maxWidth: 180 }}>{p.name}</div>
                   <Pill status={p.status} />
                 </div>
                 {p.description && (
-                  <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.5, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.description}</div>
+                  <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.5, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.description}</div>
                 )}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
                   {(p.tags ?? []).map(t => <Tag key={t} label={t} />)}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '0.5px solid var(--color-border-tertiary)', paddingTop: 8, marginTop: 4 }}>
-                  <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '0.5px solid #1e293b', paddingTop: 8, marginTop: 4 }}>
+                  <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>
                     {fmtDate(p.updated_at)}
                   </span>
                   {p.due_date && (
-                    <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: overdue ? C.c400 : 'var(--color-text-tertiary)' }}>
+                    <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: overdue ? C.c400 : '#64748b' }}>
                       due {fmtDate(p.due_date)}{overdue ? ' ⚠' : ''}
                     </span>
                   )}
@@ -355,15 +355,15 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
     setTagInput('')
   }
 
-  const inputStyle: React.CSSProperties = { width: '100%', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '7px 10px', background: 'transparent', color: 'var(--color-text-primary)', outline: 'none' }
-  const labelStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', display: 'block', marginBottom: 4 }
+  const inputStyle: React.CSSProperties = { width: '100%', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, border: '1px solid #334155', borderRadius: 8, padding: '7px 10px', background: '#0f172a', color: '#e2e8f0', outline: 'none' }
+  const labelStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', display: 'block', marginBottom: 4 }
 
   return (
-    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
-      <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1.5rem', width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.75)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+      <div style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: 12, padding: '1.5rem', width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
-          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.09em', color: 'var(--color-text-secondary)' }}>new project</span>
-          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', fontSize: 16 }}>✕</button>
+          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.09em', color: '#94a3b8' }}>new project</span>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 16 }}>✕</button>
         </div>
 
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
@@ -403,8 +403,8 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
           </div>
         </div>
 
-        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '1.5rem', paddingTop: '1rem', borderTop: '0.5px solid var(--color-border-tertiary)' }}>
-          <button onClick={onClose} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: 'none', border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '7px 16px', cursor: 'pointer', color: 'var(--color-text-secondary)' }}>cancel</button>
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid #334155' }}>
+          <button onClick={onClose} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: 'none', border: '1px solid #334155', borderRadius: 8, padding: '7px 16px', cursor: 'pointer', color: '#94a3b8' }}>cancel</button>
           <button onClick={async () => { if (!form.name) return; setSaving(true); await onSave(form); setSaving(false) }} disabled={!form.name || saving} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '7px 20px', cursor: 'pointer', opacity: (!form.name || saving) ? 0.5 : 1 }}>
             {saving ? 'saving...' : 'create project'}
           </button>
@@ -537,21 +537,21 @@ function ProjectDetail({
   const pct = taskProgress(tasks)
   const progColor = pct < 30 ? C.c400 : pct < 70 ? C.a400 : C.t400
 
-  const inputStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '6px 9px', background: 'transparent', color: 'var(--color-text-primary)', outline: 'none', resize: 'vertical' as const }
+  const inputStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '6px 9px', background: 'transparent', color: '#e2e8f0', outline: 'none', resize: 'vertical' as const }
 
   return (
     <div style={{ padding: '1.25rem 1rem' }}>
       {/* Topbar */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '1.25rem', borderBottom: '0.5px solid var(--color-border-tertiary)', paddingBottom: '0.875rem', flexWrap: 'wrap' }}>
-        <button onClick={onBack} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', background: 'none', border: 'none', cursor: 'pointer', letterSpacing: '0.05em' }}>← all projects</button>
-        <span style={{ color: 'var(--color-border-secondary)' }}>/</span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '1.25rem', borderBottom: '0.5px solid #1e293b', paddingBottom: '0.875rem', flexWrap: 'wrap' }}>
+        <button onClick={onBack} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', background: 'none', border: 'none', cursor: 'pointer', letterSpacing: '0.05em' }}>← all projects</button>
+        <span style={{ color: '#334155' }}>/</span>
 
         {editingName ? (
           <input autoFocus value={tempName} onChange={e => setTempName(e.target.value)}
             onBlur={saveProjectName} onKeyDown={e => { if (e.key==='Enter') saveProjectName(); if (e.key==='Escape') setEditingName(false) }}
-            style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, border: 'none', borderBottom: '1.5px solid '+C.a400, background: 'transparent', color: 'var(--color-text-primary)', outline: 'none', minWidth: 200 }} />
+            style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, border: 'none', borderBottom: '1.5px solid '+C.a400, background: 'transparent', color: '#e2e8f0', outline: 'none', minWidth: 200 }} />
         ) : (
-          <span style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, color: 'var(--color-text-primary)', cursor: 'text' }} onDoubleClick={() => { setTempName(project.name); setEditingName(true) }} title="double-click to rename">
+          <span style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, color: '#e2e8f0', cursor: 'text' }} onDoubleClick={() => { setTempName(project.name); setEditingName(true) }} title="double-click to rename">
             {project.name}
           </span>
         )}
@@ -560,7 +560,7 @@ function ProjectDetail({
 
         <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
           <select value={project.status} onChange={e => updateStatus(e.target.value as Status)}
-            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '4px 8px', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 8, padding: '4px 8px', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
             <option value="draft">draft</option>
             <option value="active">active</option>
             <option value="inactive">inactive</option>
@@ -581,14 +581,14 @@ function ProjectDetail({
 
       {/* Meta */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', marginBottom: '0.875rem', alignItems: 'center' }}>
-        {project.start_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>started <span style={{ color: 'var(--color-text-secondary)' }}>{fmtDate(project.start_date)}</span></span>}
-        {project.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>due <span style={{ color: isOverdue(project.due_date, project.status) ? C.c400 : 'var(--color-text-secondary)' }}>{fmtDate(project.due_date)}</span></span>}
+        {project.start_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>started <span style={{ color: '#94a3b8' }}>{fmtDate(project.start_date)}</span></span>}
+        {project.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>due <span style={{ color: isOverdue(project.due_date, project.status) ? C.c400 : '#94a3b8' }}>{fmtDate(project.due_date)}</span></span>}
         {project.url && <a href={project.url} target="_blank" rel="noopener noreferrer" style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: C.b400 }}>{project.url}</a>}
         {(project.tags ?? []).map(t => <Tag key={t} label={t} />)}
       </div>
 
       {project.description && (
-        <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.6, marginBottom: '1.25rem', padding: '10px 14px', background: 'var(--color-background-secondary)', borderRadius: 8 }}>
+        <div style={{ fontSize: 13, color: '#94a3b8', lineHeight: 1.6, marginBottom: '1.25rem', padding: '10px 14px', background: '#0f172a', borderRadius: 8 }}>
           {project.description}
         </div>
       )}
@@ -608,9 +608,9 @@ function ProjectDetail({
               {(['all','open','done','p1'] as const).map(f => (
                 <button key={f} onClick={() => setTaskFilter(f)} style={{
                   fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '2px 8px',
-                  borderRadius: 20, border: '0.5px solid var(--color-border-secondary)',
+                  borderRadius: 20, border: '0.5px solid #334155',
                   background: taskFilter === f ? C.g900 : 'none',
-                  color: taskFilter === f ? C.g50 : 'var(--color-text-tertiary)',
+                  color: taskFilter === f ? C.g50 : '#64748b',
                   cursor: 'pointer',
                 }}>{f}</button>
               ))}
@@ -619,30 +619,30 @@ function ProjectDetail({
             {/* Task list */}
             <div>
               {filteredTasks.map(t => (
-                <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '7px 0', borderBottom: '0.5px solid var(--color-border-tertiary)' }}
+                <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '7px 0', borderBottom: '0.5px solid #1e293b' }}
                   onMouseEnter={e => (e.currentTarget.querySelector<HTMLButtonElement>('.del-btn')!.style.opacity = '1')}
                   onMouseLeave={e => (e.currentTarget.querySelector<HTMLButtonElement>('.del-btn')!.style.opacity = '0')}
                 >
                   <div onClick={() => toggleTask(t)} style={{
                     width: 15, height: 15, borderRadius: 3, flexShrink: 0, marginTop: 1, cursor: 'pointer',
-                    border: t.done ? 'none' : '0.5px solid var(--color-border-secondary)',
+                    border: t.done ? 'none' : '0.5px solid #334155',
                     background: t.done ? C.t400 : 'none',
                     display: 'flex', alignItems: 'center', justifyContent: 'center',
                   }}>
                     {t.done && <span style={{ color: 'white', fontSize: 9, lineHeight: 1 }}>✓</span>}
                   </div>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, color: t.done ? 'var(--color-text-tertiary)' : 'var(--color-text-primary)', textDecoration: t.done ? 'line-through' : 'none', lineHeight: 1.4 }}>{t.name}</div>
+                    <div style={{ fontSize: 12, color: t.done ? '#64748b' : '#e2e8f0', textDecoration: t.done ? 'line-through' : 'none', lineHeight: 1.4 }}>{t.name}</div>
                     <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
                       <div style={{ width: 5, height: 5, borderRadius: '50%', background: PRIORITY_COLORS[t.priority], flexShrink: 0 }} />
-                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: 'var(--color-text-tertiary)' }}>P{t.priority}</span>
-                      {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: (!t.done && isOverdue(t.due_date, 'active')) ? C.c400 : 'var(--color-text-tertiary)' }}>{fmtDate(t.due_date)}{(!t.done && isOverdue(t.due_date, 'active')) ? ' ⚠' : ''}</span>}
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>P{t.priority}</span>
+                      {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: (!t.done && isOverdue(t.due_date, 'active')) ? C.c400 : '#64748b' }}>{fmtDate(t.due_date)}{(!t.done && isOverdue(t.due_date, 'active')) ? ' ⚠' : ''}</span>}
                     </div>
                   </div>
-                  <button className="del-btn" onClick={() => deleteTask(t.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', fontSize: 11, padding: '2px 4px', opacity: 0, transition: 'opacity .1s', borderRadius: 3 }}>✕</button>
+                  <button className="del-btn" onClick={() => deleteTask(t.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 11, padding: '2px 4px', opacity: 0, transition: 'opacity .1s', borderRadius: 3 }}>✕</button>
                 </div>
               ))}
-              {tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', padding: '1rem 0', textAlign: 'center' }}>no tasks yet</div>}
+              {tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', padding: '1rem 0', textAlign: 'center' }}>no tasks yet</div>}
             </div>
 
             {/* New task input */}
@@ -663,15 +663,15 @@ function ProjectDetail({
           <PanelCard>
             <PanelHeader title="goals & principles" />
             {project.goals && (
-              <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.7, marginBottom: 12 }}>
+              <div style={{ fontSize: 12, color: '#94a3b8', lineHeight: 1.7, marginBottom: 12 }}>
                 {project.goals.split('\n').map((l, i) => (
                   <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 4 }}>
-                    <span style={{ color: 'var(--color-border-secondary)', flexShrink: 0 }}>—</span>{l}
+                    <span style={{ color: '#334155', flexShrink: 0 }}>—</span>{l}
                   </div>
                 ))}
               </div>
             )}
-            <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', display: 'block', marginBottom: 5 }}>llm notes / ai context</label>
+            <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', display: 'block', marginBottom: 5 }}>llm notes / ai context</label>
             <textarea
               style={{ ...inputStyle, width: '100%', minHeight: 80 }}
               placeholder="Paste AI insights, research, campaign context..."
@@ -689,20 +689,20 @@ function ProjectDetail({
             <PanelHeader title="progress" />
             <div style={{ marginBottom: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
-                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>tasks</span>
-                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-secondary)', fontWeight: 500 }}>{pct}%</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>tasks</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#94a3b8', fontWeight: 500 }}>{pct}%</span>
               </div>
-              <div style={{ height: 5, background: 'var(--color-border-tertiary)', borderRadius: 3, overflow: 'hidden' }}>
+              <div style={{ height: 5, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
                 <div style={{ height: '100%', borderRadius: 3, background: progColor, width: `${pct}%`, transition: 'width 0.4s' }} />
               </div>
             </div>
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
-              <div style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px' }}>
-                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>open</div>
-                <div style={{ fontSize: 20, fontWeight: 500, color: 'var(--color-text-primary)', lineHeight: 1 }}>{tasks.filter(t => !t.done).length}</div>
+              <div style={{ background: '#0f172a', borderRadius: 8, padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', marginBottom: 3 }}>open</div>
+                <div style={{ fontSize: 20, fontWeight: 500, color: '#e2e8f0', lineHeight: 1 }}>{tasks.filter(t => !t.done).length}</div>
               </div>
-              <div style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px' }}>
-                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>done</div>
+              <div style={{ background: '#0f172a', borderRadius: 8, padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', marginBottom: 3 }}>done</div>
                 <div style={{ fontSize: 20, fontWeight: 500, color: C.t400, lineHeight: 1 }}>{tasks.filter(t => t.done).length}</div>
               </div>
             </div>
@@ -711,12 +711,12 @@ function ProjectDetail({
           {/* Milestones */}
           <PanelCard>
             <PanelHeader title="milestones" action={<SmallBtn onClick={addMilestone}>+ add</SmallBtn>} />
-            {milestones.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', textAlign: 'center', padding: '0.5rem 0' }}>no milestones</div>}
+            {milestones.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', textAlign: 'center', padding: '0.5rem 0' }}>no milestones</div>}
             {milestones.map(m => (
-              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '0.5px solid var(--color-border-tertiary)' }}>
+              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '0.5px solid #1e293b' }}>
                 <div onClick={() => toggleMilestone(m)} style={{ width: 10, height: 10, background: m.done ? C.gr400 : C.a400, transform: 'rotate(45deg)', borderRadius: 1, flexShrink: 0, cursor: 'pointer' }} />
-                <span style={{ fontSize: 12, color: m.done ? 'var(--color-text-tertiary)' : 'var(--color-text-primary)', textDecoration: m.done ? 'line-through' : 'none', flex: 1 }}>{m.name}</span>
-                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: 'var(--color-text-tertiary)' }}>{fmtDate(m.date)}</span>
+                <span style={{ fontSize: 12, color: m.done ? '#64748b' : '#e2e8f0', textDecoration: m.done ? 'line-through' : 'none', flex: 1 }}>{m.name}</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>{fmtDate(m.date)}</span>
               </div>
             ))}
           </PanelCard>
@@ -817,8 +817,8 @@ export default function TasksPage() {
   }
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--color-background-tertiary)' }}>
-      <div style={{ maxWidth: 1100, margin: '0 auto', minHeight: '100vh', background: 'var(--color-background-primary)' }}>
+    <div style={{ minHeight: '100vh', background: '#0f172a' }}>
+      <div style={{ maxWidth: 1100, margin: '0 auto', minHeight: '100vh', background: '#0f172a' }}>
         {view === 'picker' && (
           <ProjectPicker
             projects={projects}
