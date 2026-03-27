@@ -1,0 +1,843 @@
+'use client'
+
+import { useEffect, useState, useCallback } from 'react'
+import { createClient } from '@supabase/supabase-js'
+
+// ─── Supabase client ────────────────────────────────────────────────────────
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+)
+
+// ─── Types ───────────────────────────────────────────────────────────────────
+type Status = 'draft' | 'active' | 'inactive' | 'completed'
+
+interface Project {
+  id: string
+  name: string
+  description: string | null
+  goals: string | null
+  principles: string | null
+  url: string | null
+  start_date: string | null
+  due_date: string | null
+  status: Status
+  tags: string[]
+  created_at: string
+  updated_at: string
+}
+
+interface Task {
+  id: string
+  project_id: string
+  name: string
+  done: boolean
+  priority: 1 | 2 | 3
+  due_date: string | null
+  sort_order: number
+}
+
+interface Milestone {
+  id: string
+  project_id: string
+  name: string
+  done: boolean
+  date: string | null
+}
+
+interface Note {
+  id: string
+  project_id: string
+  type: 'general' | 'llm'
+  content: string
+}
+
+// ─── Color tokens ─────────────────────────────────────────────────────────────
+const C = {
+  a50:'#FAEEDA', a100:'#FAC775', a400:'#BA7517', a600:'#854F0B', a800:'#412402',
+  g50:'#F1EFE8',  g100:'#D3D1C7', g400:'#888780', g600:'#5F5E5A', g900:'#2C2C2A',
+  t50:'#E1F5EE',  t400:'#1D9E75', t800:'#04342C',
+  c50:'#FAECE7',  c400:'#D85A30', c800:'#4A1B0C',
+  gr50:'#EAF3DE', gr400:'#639922', gr800:'#173404',
+  p50:'#EEEDFE',  p400:'#7F77DD', p800:'#26215C',
+  b50:'#E6F1FB',  b400:'#378ADD', b800:'#042C53',
+} as const
+
+const STATUS_COLORS: Record<Status, { bg: string; color: string }> = {
+  draft:     { bg: C.p50,  color: C.p800 },
+  active:    { bg: C.t50,  color: C.t800 },
+  inactive:  { bg: C.g50,  color: C.g600 },
+  completed: { bg: C.gr50, color: C.gr800 },
+}
+
+const PRIORITY_COLORS: Record<number, string> = { 1: C.c400, 2: C.a400, 3: C.g400 }
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+function fmtDate(d: string | null) {
+  if (!d) return '—'
+  return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' })
+}
+
+function isOverdue(due: string | null, status: Status) {
+  if (!due || status === 'completed') return false
+  return new Date(due) < new Date()
+}
+
+function taskProgress(tasks: Task[]) {
+  if (!tasks.length) return 0
+  return Math.round((tasks.filter(t => t.done).length / tasks.length) * 100)
+}
+
+// ─── CSV helpers ─────────────────────────────────────────────────────────────
+function exportCSV(projects: Project[]) {
+  const headers = ['name','description','goals','principles','url','start_date','due_date','status','tags']
+  const rows = projects.map(p => [
+    p.name, p.description ?? '', p.goals ?? '', p.principles ?? '',
+    p.url ?? '', p.start_date ?? '', p.due_date ?? '',
+    p.status, (p.tags ?? []).join('|'),
+  ].map(v => `"${String(v).replace(/"/g,'""')}"`).join(','))
+  const csv = [headers.join(','), ...rows].join('\n')
+  const blob = new Blob([csv], { type: 'text/csv' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url; a.download = `ecombar-projects-${Date.now()}.csv`; a.click()
+  URL.revokeObjectURL(url)
+}
+
+function parseCSV(text: string): Partial<Project>[] {
+  const lines = text.trim().split('\n')
+  if (lines.length < 2) return []
+  const headers = lines[0].split(',').map(h => h.trim().replace(/^"|"$/g,''))
+  return lines.slice(1).map(line => {
+    const vals = line.match(/(".*?"|[^,]+|(?<=,)(?=,)|(?<=,)$|^(?=,))/g) ?? []
+    const obj: Record<string, string> = {}
+    headers.forEach((h, i) => { obj[h] = (vals[i] ?? '').replace(/^"|"$/g,'').replace(/""/g,'"') })
+    return {
+      name:        obj.name        || 'Untitled',
+      description: obj.description || null,
+      goals:       obj.goals       || null,
+      principles:  obj.principles  || null,
+      url:         obj.url         || null,
+      start_date:  obj.start_date  || null,
+      due_date:    obj.due_date    || null,
+      status:      (['draft','active','inactive','completed'].includes(obj.status) ? obj.status : 'draft') as Status,
+      tags:        obj.tags ? obj.tags.split('|').filter(Boolean) : [],
+    }
+  })
+}
+
+// ─── Shared UI atoms ─────────────────────────────────────────────────────────
+function Pill({ status }: { status: Status }) {
+  const { bg, color } = STATUS_COLORS[status]
+  return (
+    <span style={{
+      fontFamily: 'var(--font-mono, monospace)', fontSize: 9, textTransform: 'uppercase',
+      letterSpacing: '0.08em', padding: '3px 9px', borderRadius: 20,
+      background: bg, color, fontWeight: 500, whiteSpace: 'nowrap',
+    }}>{status}</span>
+  )
+}
+
+function Tag({ label }: { label: string }) {
+  return (
+    <span style={{
+      fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '2px 7px',
+      borderRadius: 3, background: C.a50, color: C.a600, letterSpacing: '0.05em',
+    }}>{label}</span>
+  )
+}
+
+function MonoLabel({ children }: { children: React.ReactNode }) {
+  return (
+    <span style={{
+      fontFamily: 'var(--font-mono, monospace)', fontSize: 10,
+      textTransform: 'uppercase', letterSpacing: '0.09em',
+      color: 'var(--color-text-tertiary)', fontWeight: 500,
+    }}>{children}</span>
+  )
+}
+
+function PanelCard({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) {
+  return (
+    <div style={{
+      background: 'var(--color-background-primary)',
+      border: '0.5px solid var(--color-border-tertiary)',
+      borderRadius: 12, padding: '1rem',
+      ...style,
+    }}>{children}</div>
+  )
+}
+
+function PanelHeader({ title, action }: { title: string; action?: React.ReactNode }) {
+  return (
+    <div style={{
+      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
+      marginBottom: '0.875rem', borderBottom: '0.5px solid var(--color-border-tertiary)',
+      paddingBottom: '0.75rem',
+    }}>
+      <MonoLabel>{title}</MonoLabel>
+      {action}
+    </div>
+  )
+}
+
+function SmallBtn({ onClick, children, color }: { onClick: () => void; children: React.ReactNode; color?: string }) {
+  return (
+    <button onClick={onClick} style={{
+      fontFamily: 'var(--font-mono, monospace)', fontSize: 10,
+      background: 'none', border: '0.5px solid var(--color-border-secondary)',
+      borderRadius: 8, padding: '3px 10px', cursor: 'pointer',
+      color: color ?? 'var(--color-text-secondary)',
+    }}>{children}</button>
+  )
+}
+
+// ─── PROJECT PICKER ───────────────────────────────────────────────────────────
+function ProjectPicker({
+  projects, loading, onSelect, onNew, onImport, onExport,
+}: {
+  projects: Project[]
+  loading: boolean
+  onSelect: (p: Project) => void
+  onNew: () => void
+  onImport: (e: React.ChangeEvent<HTMLInputElement>) => void
+  onExport: () => void
+}) {
+  const [filter, setFilter] = useState<Status | 'all'>('all')
+  const [search, setSearch] = useState('')
+  const [sort, setSort]   = useState<'updated'|'name'|'due'|'status'>('updated')
+
+  const filtered = projects
+    .filter(p => filter === 'all' || p.status === filter)
+    .filter(p => !search || p.name.toLowerCase().includes(search.toLowerCase()) ||
+      p.tags.some(t => t.includes(search.toLowerCase())))
+    .sort((a, b) => {
+      if (sort === 'name')    return a.name.localeCompare(b.name)
+      if (sort === 'due')     return (!a.due_date ? 1 : !b.due_date ? -1 : new Date(a.due_date).getTime() - new Date(b.due_date).getTime())
+      if (sort === 'status')  return a.status.localeCompare(b.status)
+      return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
+    })
+
+  const stats = {
+    total:     projects.length,
+    active:    projects.filter(p => p.status === 'active').length,
+    overdue:   projects.filter(p => isOverdue(p.due_date, p.status)).length,
+    completed: projects.filter(p => p.status === 'completed').length,
+  }
+
+  const chipStyle = (active: boolean): React.CSSProperties => ({
+    fontFamily: 'var(--font-mono, monospace)', fontSize: 11,
+    padding: '4px 12px', borderRadius: 20, cursor: 'pointer', border: 'none',
+    background: active ? C.g900 : 'transparent',
+    color: active ? C.g50 : 'var(--color-text-secondary)',
+    outline: active ? 'none' : '0.5px solid var(--color-border-secondary)',
+  })
+
+  return (
+    <div style={{ padding: '1.5rem 1rem' }}>
+      {/* Header */}
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: '0.75rem', marginBottom: '1.25rem', borderBottom: '0.5px solid var(--color-border-tertiary)', paddingBottom: '0.875rem' }}>
+        <div>
+          <div style={{ fontFamily: 'Georgia, serif', fontSize: 20, fontWeight: 700, color: 'var(--color-text-primary)' }}>
+            E-com<span style={{ color: C.a400 }}>Bar</span>
+          </div>
+          <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)', textTransform: 'uppercase', letterSpacing: '0.08em' }}>
+            Operations / Tasks
+          </div>
+        </div>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <input
+            placeholder="search projects..."
+            value={search}
+            onChange={e => setSearch(e.target.value)}
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 10px', background: 'transparent', color: 'var(--color-text-primary)', width: 180 }}
+          />
+          <select value={sort} onChange={e => setSort(e.target.value as typeof sort)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 8px', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+            <option value="updated">last updated</option>
+            <option value="name">name</option>
+            <option value="due">due date</option>
+            <option value="status">status</option>
+          </select>
+          <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', color: 'var(--color-text-secondary)' }}>
+            import csv
+            <input type="file" accept=".csv" onChange={onImport} style={{ display: 'none' }} />
+          </label>
+          <button onClick={onExport} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '5px 12px', cursor: 'pointer', background: 'transparent', color: 'var(--color-text-secondary)' }}>export csv</button>
+          <button onClick={onNew} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', padding: '6px 16px', borderRadius: 8, cursor: 'pointer', fontWeight: 500, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+            + new project
+          </button>
+        </div>
+      </div>
+
+      {/* Stats */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 8, marginBottom: '1.25rem' }}>
+        {([
+          { label: 'projects',  val: stats.total,     color: 'var(--color-text-primary)' },
+          { label: 'active',    val: stats.active,    color: C.t400 },
+          { label: 'overdue',   val: stats.overdue,   color: C.c400 },
+          { label: 'completed', val: stats.completed, color: C.a400 },
+        ] as const).map(s => (
+          <div key={s.label} style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px 14px' }}>
+            <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>{s.label}</div>
+            <div style={{ fontSize: 22, fontWeight: 500, color: s.color, lineHeight: 1 }}>{s.val}</div>
+          </div>
+        ))}
+      </div>
+
+      {/* Filter chips */}
+      <div style={{ display: 'flex', gap: 6, marginBottom: '1.25rem', flexWrap: 'wrap', alignItems: 'center' }}>
+        <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginRight: 4 }}>status</span>
+        {(['all','active','draft','inactive','completed'] as const).map(f => (
+          <button key={f} style={chipStyle(filter === f)} onClick={() => setFilter(f)}>{f}</button>
+        ))}
+      </div>
+
+      {/* Grid */}
+      {loading ? (
+        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--color-text-tertiary)' }}>loading projects...</div>
+      ) : filtered.length === 0 ? (
+        <div style={{ textAlign: 'center', padding: '3rem', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, color: 'var(--color-text-tertiary)' }}>no projects found</div>
+      ) : (
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
+          {filtered.map(p => {
+            const overdue = isOverdue(p.due_date, p.status)
+            return (
+              <div key={p.id} onClick={() => onSelect(p)} style={{
+                background: 'var(--color-background-primary)',
+                border: '0.5px solid var(--color-border-tertiary)',
+                borderRadius: 12, padding: '1rem 1.1rem',
+                cursor: 'pointer', transition: 'border-color 0.15s',
+              }}
+                onMouseEnter={e => (e.currentTarget.style.borderColor = 'var(--color-border-primary)')}
+                onMouseLeave={e => (e.currentTarget.style.borderColor = 'var(--color-border-tertiary)')}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: 8 }}>
+                  <div style={{ fontSize: 14, fontWeight: 500, color: 'var(--color-text-primary)', lineHeight: 1.3, maxWidth: 180 }}>{p.name}</div>
+                  <Pill status={p.status} />
+                </div>
+                {p.description && (
+                  <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.5, marginBottom: 10, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{p.description}</div>
+                )}
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
+                  {(p.tags ?? []).map(t => <Tag key={t} label={t} />)}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '0.5px solid var(--color-border-tertiary)', paddingTop: 8, marginTop: 4 }}>
+                  <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>
+                    {fmtDate(p.updated_at)}
+                  </span>
+                  {p.due_date && (
+                    <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: overdue ? C.c400 : 'var(--color-text-tertiary)' }}>
+                      due {fmtDate(p.due_date)}{overdue ? ' ⚠' : ''}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )}
+    </div>
+  )
+}
+
+// ─── NEW PROJECT MODAL ────────────────────────────────────────────────────────
+function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p: Partial<Project>) => Promise<void> }) {
+  const [form, setForm] = useState<Partial<Project>>({ status: 'draft', tags: [] })
+  const [tagInput, setTagInput] = useState('')
+  const [saving, setSaving] = useState(false)
+
+  const f = (k: keyof Project) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) =>
+    setForm(prev => ({ ...prev, [k]: e.target.value }))
+
+  const addTag = () => {
+    const t = tagInput.trim().toLowerCase().replace(/\s+/g,'-')
+    if (t && !(form.tags ?? []).includes(t)) setForm(prev => ({ ...prev, tags: [...(prev.tags ?? []), t.startsWith('#') ? t : '#'+t] }))
+    setTagInput('')
+  }
+
+  const inputStyle: React.CSSProperties = { width: '100%', fontFamily: 'var(--font-mono, monospace)', fontSize: 12, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '7px 10px', background: 'transparent', color: 'var(--color-text-primary)', outline: 'none' }
+  const labelStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', display: 'block', marginBottom: 4 }
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, background: 'rgba(0,0,0,0.45)', zIndex: 50, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '1rem' }}>
+      <div style={{ background: 'var(--color-background-primary)', border: '0.5px solid var(--color-border-tertiary)', borderRadius: 12, padding: '1.5rem', width: '100%', maxWidth: 520, maxHeight: '90vh', overflowY: 'auto' }}>
+        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.25rem' }}>
+          <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.09em', color: 'var(--color-text-secondary)' }}>new project</span>
+          <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', fontSize: 16 }}>✕</button>
+        </div>
+
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
+          <div><label style={labelStyle}>name *</label><input style={inputStyle} placeholder="Project name" value={form.name ?? ''} onChange={f('name')} /></div>
+          <div><label style={labelStyle}>description</label><textarea style={{ ...inputStyle, resize: 'vertical', minHeight: 60 }} placeholder="Brief description" value={form.description ?? ''} onChange={f('description')} /></div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div><label style={labelStyle}>start date</label><input type="date" style={inputStyle} value={form.start_date ?? ''} onChange={f('start_date')} /></div>
+            <div><label style={labelStyle}>due date</label><input type="date" style={inputStyle} value={form.due_date ?? ''} onChange={f('due_date')} /></div>
+          </div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+            <div>
+              <label style={labelStyle}>status</label>
+              <select style={{ ...inputStyle, cursor: 'pointer' }} value={form.status} onChange={f('status')}>
+                <option value="draft">draft</option>
+                <option value="active">active</option>
+                <option value="inactive">inactive</option>
+                <option value="completed">completed</option>
+              </select>
+            </div>
+            <div><label style={labelStyle}>url</label><input style={inputStyle} placeholder="https://..." value={form.url ?? ''} onChange={f('url')} /></div>
+          </div>
+          <div><label style={labelStyle}>goals</label><textarea style={{ ...inputStyle, resize: 'vertical', minHeight: 60 }} placeholder="Key objectives for this project" value={form.goals ?? ''} onChange={f('goals')} /></div>
+          <div><label style={labelStyle}>principles</label><textarea style={{ ...inputStyle, resize: 'vertical', minHeight: 50 }} placeholder="Guiding principles / constraints" value={form.principles ?? ''} onChange={f('principles')} /></div>
+          <div>
+            <label style={labelStyle}>tags</label>
+            <div style={{ display: 'flex', gap: 6, marginBottom: 6 }}>
+              <input style={{ ...inputStyle, flex: 1 }} placeholder="#tag" value={tagInput} onChange={e => setTagInput(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTag()} />
+              <button onClick={addTag} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '0 14px', cursor: 'pointer' }}>add</button>
+            </div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
+              {(form.tags ?? []).map(t => (
+                <span key={t} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, padding: '2px 8px', borderRadius: 3, background: C.a50, color: C.a600, cursor: 'pointer' }} onClick={() => setForm(prev => ({ ...prev, tags: prev.tags?.filter(x => x !== t) }))}>
+                  {t} ✕
+                </span>
+              ))}
+            </div>
+          </div>
+        </div>
+
+        <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '1.5rem', paddingTop: '1rem', borderTop: '0.5px solid var(--color-border-tertiary)' }}>
+          <button onClick={onClose} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: 'none', border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '7px 16px', cursor: 'pointer', color: 'var(--color-text-secondary)' }}>cancel</button>
+          <button onClick={async () => { if (!form.name) return; setSaving(true); await onSave(form); setSaving(false) }} disabled={!form.name || saving} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '7px 20px', cursor: 'pointer', opacity: (!form.name || saving) ? 0.5 : 1 }}>
+            {saving ? 'saving...' : 'create project'}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+// ─── PROJECT DETAIL ───────────────────────────────────────────────────────────
+function ProjectDetail({
+  project: initProject,
+  onBack,
+  onProjectUpdate,
+}: {
+  project: Project
+  onBack: () => void
+  onProjectUpdate: (p: Project) => void
+}) {
+  const [project, setProject]       = useState<Project>(initProject)
+  const [tasks, setTasks]           = useState<Task[]>([])
+  const [milestones, setMilestones] = useState<Milestone[]>([])
+  const [generalNote, setGeneralNote] = useState<Note | null>(null)
+  const [llmNote, setLlmNote]       = useState<Note | null>(null)
+  const [taskFilter, setTaskFilter] = useState<'all'|'open'|'done'|'p1'>('all')
+  const [newTaskName, setNewTaskName] = useState('')
+  const [newTaskP, setNewTaskP]     = useState<1|2|3>(2)
+  const [showNewTask, setShowNewTask] = useState(false)
+  const [editingName, setEditingName] = useState(false)
+  const [tempName, setTempName]     = useState(project.name)
+  const [confetti, setConfetti]     = useState(false)
+  const [saving, setSaving]         = useState(false)
+
+  // Load related data
+  useEffect(() => {
+    const load = async () => {
+      const [{ data: t }, { data: m }, { data: n }] = await Promise.all([
+        supabase.from('project_tasks').select('*').eq('project_id', project.id).order('sort_order'),
+        supabase.from('project_milestones').select('*').eq('project_id', project.id).order('date'),
+        supabase.from('project_notes').select('*').eq('project_id', project.id),
+      ])
+      setTasks((t ?? []) as Task[])
+      setMilestones((m ?? []) as Milestone[])
+      const notes = (n ?? []) as Note[]
+      setGeneralNote(notes.find(x => x.type === 'general') ?? null)
+      setLlmNote(notes.find(x => x.type === 'llm') ?? null)
+    }
+    load()
+  }, [project.id])
+
+  // Upsert note helper
+  const upsertNote = useCallback(async (type: 'general'|'llm', content: string) => {
+    const existing = type === 'general' ? generalNote : llmNote
+    if (existing) {
+      await supabase.from('project_notes').update({ content }).eq('id', existing.id)
+    } else {
+      const { data } = await supabase.from('project_notes').insert({ project_id: project.id, type, content }).select().single()
+      if (data) { type === 'general' ? setGeneralNote(data as Note) : setLlmNote(data as Note) }
+    }
+  }, [generalNote, llmNote, project.id])
+
+  // Update project status
+  const updateStatus = async (status: Status) => {
+    const { data } = await supabase.from('projects').update({ status }).eq('id', project.id).select().single()
+    if (data) { setProject(data as Project); onProjectUpdate(data as Project) }
+    if (status === 'completed') setConfetti(true)
+  }
+
+  // Complete project
+  const completeProject = async () => {
+    if (project.status === 'completed') return
+    await updateStatus('completed')
+  }
+
+  // Add task
+  const addTask = async () => {
+    if (!newTaskName.trim()) return
+    const { data } = await supabase.from('project_tasks').insert({
+      project_id: project.id, name: newTaskName.trim(), priority: newTaskP, sort_order: tasks.length,
+    }).select().single()
+    if (data) setTasks(prev => [...prev, data as Task])
+    setNewTaskName(''); setShowNewTask(false)
+  }
+
+  // Toggle task
+  const toggleTask = async (t: Task) => {
+    await supabase.from('project_tasks').update({ done: !t.done }).eq('id', t.id)
+    setTasks(prev => prev.map(x => x.id === t.id ? { ...x, done: !x.done } : x))
+  }
+
+  // Delete task
+  const deleteTask = async (id: string) => {
+    await supabase.from('project_tasks').delete().eq('id', id)
+    setTasks(prev => prev.filter(t => t.id !== id))
+  }
+
+  // Toggle milestone
+  const toggleMilestone = async (m: Milestone) => {
+    await supabase.from('project_milestones').update({ done: !m.done }).eq('id', m.id)
+    setMilestones(prev => prev.map(x => x.id === m.id ? { ...x, done: !x.done } : x))
+  }
+
+  // Add milestone
+  const addMilestone = async () => {
+    const name = prompt('Milestone name:')
+    if (!name) return
+    const date = prompt('Date (YYYY-MM-DD):') ?? undefined
+    const { data } = await supabase.from('project_milestones').insert({ project_id: project.id, name, date }).select().single()
+    if (data) setMilestones(prev => [...prev, data as Milestone])
+  }
+
+  // Save project name inline
+  const saveProjectName = async () => {
+    if (!tempName.trim()) return
+    setSaving(true)
+    const { data } = await supabase.from('projects').update({ name: tempName.trim() }).eq('id', project.id).select().single()
+    if (data) { setProject(data as Project); onProjectUpdate(data as Project) }
+    setEditingName(false); setSaving(false)
+  }
+
+  const filteredTasks = tasks
+    .filter(t => {
+      if (taskFilter === 'open') return !t.done
+      if (taskFilter === 'done') return t.done
+      if (taskFilter === 'p1')   return t.priority === 1
+      return true
+    })
+    .sort((a, b) => Number(a.done) - Number(b.done) || a.priority - b.priority)
+
+  const pct = taskProgress(tasks)
+  const progColor = pct < 30 ? C.c400 : pct < 70 ? C.a400 : C.t400
+
+  const inputStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '6px 9px', background: 'transparent', color: 'var(--color-text-primary)', outline: 'none', resize: 'vertical' as const }
+
+  return (
+    <div style={{ padding: '1.25rem 1rem' }}>
+      {/* Topbar */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: '1.25rem', borderBottom: '0.5px solid var(--color-border-tertiary)', paddingBottom: '0.875rem', flexWrap: 'wrap' }}>
+        <button onClick={onBack} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', background: 'none', border: 'none', cursor: 'pointer', letterSpacing: '0.05em' }}>← all projects</button>
+        <span style={{ color: 'var(--color-border-secondary)' }}>/</span>
+
+        {editingName ? (
+          <input autoFocus value={tempName} onChange={e => setTempName(e.target.value)}
+            onBlur={saveProjectName} onKeyDown={e => { if (e.key==='Enter') saveProjectName(); if (e.key==='Escape') setEditingName(false) }}
+            style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, border: 'none', borderBottom: '1.5px solid '+C.a400, background: 'transparent', color: 'var(--color-text-primary)', outline: 'none', minWidth: 200 }} />
+        ) : (
+          <span style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, color: 'var(--color-text-primary)', cursor: 'text' }} onDoubleClick={() => { setTempName(project.name); setEditingName(true) }} title="double-click to rename">
+            {project.name}
+          </span>
+        )}
+
+        <Pill status={project.status} />
+
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
+          <select value={project.status} onChange={e => updateStatus(e.target.value as Status)}
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid var(--color-border-secondary)', borderRadius: 8, padding: '4px 8px', background: 'transparent', color: 'var(--color-text-secondary)', cursor: 'pointer' }}>
+            <option value="draft">draft</option>
+            <option value="active">active</option>
+            <option value="inactive">inactive</option>
+            <option value="completed">completed</option>
+          </select>
+
+          <button onClick={completeProject} disabled={project.status === 'completed'} style={{
+            fontFamily: 'var(--font-mono, monospace)', fontSize: 13, letterSpacing: '0.07em', textTransform: 'uppercase',
+            background: project.status === 'completed' ? C.g400 : C.gr400,
+            color: C.gr50, border: 'none', padding: '10px 26px', borderRadius: 8,
+            cursor: project.status === 'completed' ? 'default' : 'pointer',
+            fontWeight: 500, transition: 'background 0.15s',
+          }}>
+            {project.status === 'completed' ? '✓ completed' : '✓ mark complete'}
+          </button>
+        </div>
+      </div>
+
+      {/* Meta */}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', marginBottom: '0.875rem', alignItems: 'center' }}>
+        {project.start_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>started <span style={{ color: 'var(--color-text-secondary)' }}>{fmtDate(project.start_date)}</span></span>}
+        {project.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>due <span style={{ color: isOverdue(project.due_date, project.status) ? C.c400 : 'var(--color-text-secondary)' }}>{fmtDate(project.due_date)}</span></span>}
+        {project.url && <a href={project.url} target="_blank" rel="noopener noreferrer" style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: C.b400 }}>{project.url}</a>}
+        {(project.tags ?? []).map(t => <Tag key={t} label={t} />)}
+      </div>
+
+      {project.description && (
+        <div style={{ fontSize: 13, color: 'var(--color-text-secondary)', lineHeight: 1.6, marginBottom: '1.25rem', padding: '10px 14px', background: 'var(--color-background-secondary)', borderRadius: 8 }}>
+          {project.description}
+        </div>
+      )}
+
+      {/* Two-col layout */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 300px', gap: 12 }}>
+
+        {/* Left */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+
+          {/* Tasks panel */}
+          <PanelCard>
+            <PanelHeader title="tasks" action={<SmallBtn onClick={() => setShowNewTask(v => !v)}>+ add task</SmallBtn>} />
+
+            {/* Task filter chips */}
+            <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+              {(['all','open','done','p1'] as const).map(f => (
+                <button key={f} onClick={() => setTaskFilter(f)} style={{
+                  fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '2px 8px',
+                  borderRadius: 20, border: '0.5px solid var(--color-border-secondary)',
+                  background: taskFilter === f ? C.g900 : 'none',
+                  color: taskFilter === f ? C.g50 : 'var(--color-text-tertiary)',
+                  cursor: 'pointer',
+                }}>{f}</button>
+              ))}
+            </div>
+
+            {/* Task list */}
+            <div>
+              {filteredTasks.map(t => (
+                <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '7px 0', borderBottom: '0.5px solid var(--color-border-tertiary)' }}
+                  onMouseEnter={e => (e.currentTarget.querySelector<HTMLButtonElement>('.del-btn')!.style.opacity = '1')}
+                  onMouseLeave={e => (e.currentTarget.querySelector<HTMLButtonElement>('.del-btn')!.style.opacity = '0')}
+                >
+                  <div onClick={() => toggleTask(t)} style={{
+                    width: 15, height: 15, borderRadius: 3, flexShrink: 0, marginTop: 1, cursor: 'pointer',
+                    border: t.done ? 'none' : '0.5px solid var(--color-border-secondary)',
+                    background: t.done ? C.t400 : 'none',
+                    display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  }}>
+                    {t.done && <span style={{ color: 'white', fontSize: 9, lineHeight: 1 }}>✓</span>}
+                  </div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div style={{ fontSize: 12, color: t.done ? 'var(--color-text-tertiary)' : 'var(--color-text-primary)', textDecoration: t.done ? 'line-through' : 'none', lineHeight: 1.4 }}>{t.name}</div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                      <div style={{ width: 5, height: 5, borderRadius: '50%', background: PRIORITY_COLORS[t.priority], flexShrink: 0 }} />
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: 'var(--color-text-tertiary)' }}>P{t.priority}</span>
+                      {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: (!t.done && isOverdue(t.due_date, 'active')) ? C.c400 : 'var(--color-text-tertiary)' }}>{fmtDate(t.due_date)}{(!t.done && isOverdue(t.due_date, 'active')) ? ' ⚠' : ''}</span>}
+                    </div>
+                  </div>
+                  <button className="del-btn" onClick={() => deleteTask(t.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: 'var(--color-text-tertiary)', fontSize: 11, padding: '2px 4px', opacity: 0, transition: 'opacity .1s', borderRadius: 3 }}>✕</button>
+                </div>
+              ))}
+              {tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', padding: '1rem 0', textAlign: 'center' }}>no tasks yet</div>}
+            </div>
+
+            {/* New task input */}
+            {showNewTask && (
+              <div style={{ display: 'flex', gap: 6, marginTop: 10 }}>
+                <input style={{ ...inputStyle, flex: 1 }} placeholder="task name..." value={newTaskName} onChange={e => setNewTaskName(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTask()} autoFocus />
+                <select value={newTaskP} onChange={e => setNewTaskP(Number(e.target.value) as 1|2|3)} style={{ ...inputStyle, cursor: 'pointer', width: 60 }}>
+                  <option value={1}>P1</option>
+                  <option value={2}>P2</option>
+                  <option value={3}>P3</option>
+                </select>
+                <button onClick={addTask} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '0 14px', cursor: 'pointer' }}>add</button>
+              </div>
+            )}
+          </PanelCard>
+
+          {/* Goals + LLM notes */}
+          <PanelCard>
+            <PanelHeader title="goals & principles" />
+            {project.goals && (
+              <div style={{ fontSize: 12, color: 'var(--color-text-secondary)', lineHeight: 1.7, marginBottom: 12 }}>
+                {project.goals.split('\n').map((l, i) => (
+                  <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'baseline', marginBottom: 4 }}>
+                    <span style={{ color: 'var(--color-border-secondary)', flexShrink: 0 }}>—</span>{l}
+                  </div>
+                ))}
+              </div>
+            )}
+            <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', display: 'block', marginBottom: 5 }}>llm notes / ai context</label>
+            <textarea
+              style={{ ...inputStyle, width: '100%', minHeight: 80 }}
+              placeholder="Paste AI insights, research, campaign context..."
+              defaultValue={llmNote?.content ?? ''}
+              onBlur={e => upsertNote('llm', e.target.value)}
+            />
+          </PanelCard>
+        </div>
+
+        {/* Right */}
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+
+          {/* Progress */}
+          <PanelCard>
+            <PanelHeader title="progress" />
+            <div style={{ marginBottom: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 5 }}>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-tertiary)' }}>tasks</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: 'var(--color-text-secondary)', fontWeight: 500 }}>{pct}%</span>
+              </div>
+              <div style={{ height: 5, background: 'var(--color-border-tertiary)', borderRadius: 3, overflow: 'hidden' }}>
+                <div style={{ height: '100%', borderRadius: 3, background: progColor, width: `${pct}%`, transition: 'width 0.4s' }} />
+              </div>
+            </div>
+            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>open</div>
+                <div style={{ fontSize: 20, fontWeight: 500, color: 'var(--color-text-primary)', lineHeight: 1 }}>{tasks.filter(t => !t.done).length}</div>
+              </div>
+              <div style={{ background: 'var(--color-background-secondary)', borderRadius: 8, padding: '10px' }}>
+                <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: 'var(--color-text-tertiary)', marginBottom: 3 }}>done</div>
+                <div style={{ fontSize: 20, fontWeight: 500, color: C.t400, lineHeight: 1 }}>{tasks.filter(t => t.done).length}</div>
+              </div>
+            </div>
+          </PanelCard>
+
+          {/* Milestones */}
+          <PanelCard>
+            <PanelHeader title="milestones" action={<SmallBtn onClick={addMilestone}>+ add</SmallBtn>} />
+            {milestones.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: 'var(--color-text-tertiary)', textAlign: 'center', padding: '0.5rem 0' }}>no milestones</div>}
+            {milestones.map(m => (
+              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '0.5px solid var(--color-border-tertiary)' }}>
+                <div onClick={() => toggleMilestone(m)} style={{ width: 10, height: 10, background: m.done ? C.gr400 : C.a400, transform: 'rotate(45deg)', borderRadius: 1, flexShrink: 0, cursor: 'pointer' }} />
+                <span style={{ fontSize: 12, color: m.done ? 'var(--color-text-tertiary)' : 'var(--color-text-primary)', textDecoration: m.done ? 'line-through' : 'none', flex: 1 }}>{m.name}</span>
+                <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: 'var(--color-text-tertiary)' }}>{fmtDate(m.date)}</span>
+              </div>
+            ))}
+          </PanelCard>
+
+          {/* Project notes */}
+          <PanelCard>
+            <PanelHeader title="project notes" />
+            <textarea
+              style={{ ...inputStyle, width: '100%', minHeight: 100 }}
+              placeholder="Decisions, blockers, links, client comms..."
+              defaultValue={generalNote?.content ?? ''}
+              onBlur={e => upsertNote('general', e.target.value)}
+            />
+          </PanelCard>
+        </div>
+      </div>
+
+      {/* Confetti */}
+      {confetti && <ConfettiBurst onDone={() => setConfetti(false)} />}
+    </div>
+  )
+}
+
+// ─── CONFETTI ─────────────────────────────────────────────────────────────────
+function ConfettiBurst({ onDone }: { onDone: () => void }) {
+  const colors = [C.t400, C.a400, C.c400, C.p400, C.gr400, C.b400]
+  const pieces = Array.from({ length: 60 }, (_, i) => ({
+    id: i,
+    left: Math.random() * 100,
+    delay: Math.random() * 0.8,
+    dur: 1.5 + Math.random() * 1.5,
+    color: colors[Math.floor(Math.random() * colors.length)],
+    size: 5 + Math.random() * 6,
+    pill: Math.random() > 0.5,
+  }))
+
+  useEffect(() => { const t = setTimeout(onDone, 4000); return () => clearTimeout(t) }, [onDone])
+
+  return (
+    <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 9999 }}>
+      <style>{`@keyframes cffall{0%{opacity:1;transform:translateY(-10px) rotate(0deg)}100%{opacity:0;transform:translateY(100vh) rotate(720deg)}}`}</style>
+      {pieces.map(p => (
+        <div key={p.id} style={{
+          position: 'absolute', left: `${p.left}%`, top: 0,
+          width: p.size, height: p.size,
+          background: p.color,
+          borderRadius: p.pill ? '50%' : 1,
+          animation: `cffall ${p.dur}s ${p.delay}s ease-in forwards`,
+        }} />
+      ))}
+    </div>
+  )
+}
+
+// ─── ROOT PAGE ────────────────────────────────────────────────────────────────
+export default function TasksPage() {
+  const [view, setView]             = useState<'picker'|'detail'>('picker')
+  const [projects, setProjects]     = useState<Project[]>([])
+  const [selected, setSelected]     = useState<Project | null>(null)
+  const [loading, setLoading]       = useState(true)
+  const [showNew, setShowNew]       = useState(false)
+
+  useEffect(() => {
+    const load = async () => {
+      const { data } = await supabase.from('projects').select('*').order('updated_at', { ascending: false })
+      setProjects((data ?? []) as Project[])
+      setLoading(false)
+    }
+    load()
+  }, [])
+
+  const handleSelect = (p: Project) => { setSelected(p); setView('detail') }
+  const handleBack   = () => { setView('picker'); setSelected(null) }
+  const handleProjectUpdate = (p: Project) => {
+    setProjects(prev => prev.map(x => x.id === p.id ? p : x))
+    setSelected(p)
+  }
+
+  const handleNewProject = async (form: Partial<Project>) => {
+    const { data } = await supabase.from('projects').insert(form).select().single()
+    if (data) {
+      setProjects(prev => [data as Project, ...prev])
+      setSelected(data as Project)
+      setView('detail')
+    }
+    setShowNew(false)
+  }
+
+  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (!file) return
+    const text = await file.text()
+    const rows = parseCSV(text)
+    if (!rows.length) return
+    const { data } = await supabase.from('projects').insert(rows).select()
+    if (data) setProjects(prev => [...(data as Project[]), ...prev])
+    e.target.value = ''
+  }
+
+  return (
+    <div style={{ minHeight: '100vh', background: 'var(--color-background-tertiary)' }}>
+      <div style={{ maxWidth: 1100, margin: '0 auto', minHeight: '100vh', background: 'var(--color-background-primary)' }}>
+        {view === 'picker' && (
+          <ProjectPicker
+            projects={projects}
+            loading={loading}
+            onSelect={handleSelect}
+            onNew={() => setShowNew(true)}
+            onImport={handleImport}
+            onExport={() => exportCSV(projects)}
+          />
+        )}
+        {view === 'detail' && selected && (
+          <ProjectDetail
+            project={selected}
+            onBack={handleBack}
+            onProjectUpdate={handleProjectUpdate}
+          />
+        )}
+        {showNew && <NewProjectModal onClose={() => setShowNew(false)} onSave={handleNewProject} />}
+      </div>
+    </div>
+  )
+}
