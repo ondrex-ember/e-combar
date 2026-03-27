@@ -505,7 +505,7 @@ function ProjectDetail({
 
   // Save task edit
   const saveTaskEdit = async (id: string) => {
-    const payload = { name: editTaskData.name.trim() || undefined, priority: editTaskData.priority, due_date: editTaskData.due_date || null }
+    const payload = { name: editTaskData.name.trim() || tasks.find(t => t.id === id)?.name ?? '', priority: editTaskData.priority, due_date: editTaskData.due_date || null }
     await supabase.from('project_tasks').update(payload).eq('id', id)
     setTasks(prev => prev.map(t => t.id === id ? { ...t, ...payload } : t))
     setEditingTaskId(null)
