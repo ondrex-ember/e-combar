@@ -700,9 +700,15 @@ export default function AdminPage() {
           <h1 className={`text-4xl font-extrabold ${dk ? 'text-slate-100' : 'text-slate-800'}`}>Administrace v3.3</h1>
           <p className="text-slate-500 mt-2">Hlavní velín pro těžbu dat a správu katalogu.</p>
         </div>
-        <div className="flex items-center gap-4">
-          <a href="/admin-tajne/klienti" className="bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-xl font-bold transition-colors shadow-lg">
-            👥 Spravovat Klienty (CRM)
+        <div className="flex items-center gap-3">
+          <a href="/admin-tajne/klienti" className="bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 rounded-xl font-bold text-sm transition-colors shadow-lg">
+            👥 CRM
+          </a>
+          <a href="/admin-tajne/feedy" className={`px-4 py-2 rounded-xl font-bold text-sm transition-colors border ${dk ? 'bg-slate-800 border-slate-700 text-emerald-400 hover:bg-slate-700' : 'bg-white border-slate-200 text-emerald-600 hover:bg-slate-50'}`}>
+            📡 Feeds
+          </a>
+          <a href="/admin-tajne/tasks" className={`px-4 py-2 rounded-xl font-bold text-sm transition-colors border ${dk ? 'bg-slate-800 border-slate-700 text-amber-400 hover:bg-slate-700' : 'bg-white border-slate-200 text-amber-600 hover:bg-slate-50'}`}>
+            ✦ Tasks
           </a>
           <button onClick={toggleTheme} className={`flex items-center gap-2 px-4 py-2 rounded-xl font-bold text-sm border transition-all ${dk ? 'bg-slate-800 border-slate-700 text-slate-300' : 'bg-white border-slate-200 text-slate-600'}`}>
             {dk ? '☀️ Light mode' : '🌙 Dark mode'}
@@ -1090,4 +1096,3 @@ export default function AdminPage() {
     </div>
   )
 }
-
