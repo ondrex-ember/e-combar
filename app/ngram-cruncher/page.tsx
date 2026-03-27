@@ -162,6 +162,8 @@ function parseCSV(text: string): { rows: ParsedRow[]; dateRange: string; currenc
     if (cells.length < 3) continue
     const term = cells[idxTerm] || ''
     if (!term) continue
+    // Skip Google Ads footer summary rows (Total: Search terms, Total: Account, etc.)
+    if (term.toLowerCase().startsWith('total:') || term.toLowerCase() === 'total') continue
     const addedExcluded = idxAddedEx >= 0 ? cells[idxAddedEx] : 'None'
     const cur = idxCurrency >= 0 ? cells[idxCurrency] : 'CZK'
     if (cur) currency = cur
