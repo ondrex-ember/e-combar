@@ -3,13 +3,12 @@
 import { useEffect, useState, useCallback } from 'react'
 import { createClient } from '@supabase/supabase-js'
 
-// ─── Supabase client ────────────────────────────────────────────────────────
 const supabase = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
 )
 
-// ─── Types ───────────────────────────────────────────────────────────────────
+// ─── Types ────────────────────────────────────────────────────────────────────
 type Status = 'draft' | 'active' | 'inactive' | 'completed'
 
 interface Project {
@@ -52,6 +51,8 @@ interface Note {
   content: string
 }
 
+interface TaskCounts { total: number; done: number }
+
 // ─── Color tokens ─────────────────────────────────────────────────────────────
 const C = {
   a50:'#FAEEDA', a100:'#FAC775', a400:'#BA7517', a600:'#854F0B', a800:'#412402',
@@ -72,7 +73,7 @@ const STATUS_COLORS: Record<Status, { bg: string; color: string }> = {
 
 const PRIORITY_COLORS: Record<number, string> = { 1: C.c400, 2: C.a400, 3: C.g400 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
+// ─── Helpers ──────────────────────────────────────────────────────────────────
 function fmtDate(d: string | null) {
   if (!d) return '—'
   return new Date(d).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: '2-digit' })
@@ -88,7 +89,7 @@ function taskProgress(tasks: Task[]) {
   return Math.round((tasks.filter(t => t.done).length / tasks.length) * 100)
 }
 
-// ─── CSV helpers ─────────────────────────────────────────────────────────────
+// ─── CSV helpers ──────────────────────────────────────────────────────────────
 function exportCSV(projects: Project[]) {
   const headers = ['name','description','goals','principles','url','start_date','due_date','status','tags']
   const rows = projects.map(p => [
@@ -126,7 +127,7 @@ function parseCSV(text: string): Partial<Project>[] {
   })
 }
 
-// ─── Shared UI atoms ─────────────────────────────────────────────────────────
+// ─── Shared UI atoms ──────────────────────────────────────────────────────────
 function Pill({ status }: { status: Status }) {
   const { bg, color } = STATUS_COLORS[status]
   return (
@@ -159,45 +160,40 @@ function MonoLabel({ children }: { children: React.ReactNode }) {
 
 function PanelCard({ children, style }: { children: React.ReactNode; style?: React.CSSProperties }) {
   return (
-    <div style={{
-      background: '#1e293b',
-      border: '0.5px solid #1e293b',
-      borderRadius: 12, padding: '1rem',
-      ...style,
-    }}>{children}</div>
+    <div style={{ background: '#1e293b', border: '0.5px solid #1e293b', borderRadius: 12, padding: '1rem', ...style }}>
+      {children}
+    </div>
   )
 }
 
 function PanelHeader({ title, action }: { title: string; action?: React.ReactNode }) {
   return (
-    <div style={{
-      display: 'flex', alignItems: 'center', justifyContent: 'space-between',
-      marginBottom: '0.875rem', borderBottom: '0.5px solid #1e293b',
-      paddingBottom: '0.75rem',
-    }}>
+    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '0.875rem', borderBottom: '0.5px solid #334155', paddingBottom: '0.75rem' }}>
       <MonoLabel>{title}</MonoLabel>
       {action}
     </div>
   )
 }
 
-function SmallBtn({ onClick, children, color }: { onClick: () => void; children: React.ReactNode; color?: string }) {
+function SmallBtn({ onClick, children, color, danger }: { onClick: () => void; children: React.ReactNode; color?: string; danger?: boolean }) {
   return (
     <button onClick={onClick} style={{
       fontFamily: 'var(--font-mono, monospace)', fontSize: 10,
-      background: 'none', border: '0.5px solid #334155',
+      background: 'none',
+      border: `0.5px solid ${danger ? '#7f1d1d' : '#334155'}`,
       borderRadius: 8, padding: '3px 10px', cursor: 'pointer',
-      color: color ?? '#94a3b8',
+      color: danger ? C.c400 : (color ?? '#94a3b8'),
     }}>{children}</button>
   )
 }
 
 // ─── PROJECT PICKER ───────────────────────────────────────────────────────────
 function ProjectPicker({
-  projects, loading, onSelect, onNew, onImport, onExport,
+  projects, loading, taskCounts, onSelect, onNew, onImport, onExport,
 }: {
   projects: Project[]
   loading: boolean
+  taskCounts: Record<string, TaskCounts>
   onSelect: (p: Project) => void
   onNew: () => void
   onImport: (e: React.ChangeEvent<HTMLInputElement>) => void
@@ -205,16 +201,16 @@ function ProjectPicker({
 }) {
   const [filter, setFilter] = useState<Status | 'all'>('all')
   const [search, setSearch] = useState('')
-  const [sort, setSort]   = useState<'updated'|'name'|'due'|'status'>('updated')
+  const [sort, setSort] = useState<'updated'|'name'|'due'|'status'>('updated')
 
   const filtered = projects
     .filter(p => filter === 'all' || p.status === filter)
     .filter(p => !search || p.name.toLowerCase().includes(search.toLowerCase()) ||
       p.tags.some(t => t.includes(search.toLowerCase())))
     .sort((a, b) => {
-      if (sort === 'name')    return a.name.localeCompare(b.name)
-      if (sort === 'due')     return (!a.due_date ? 1 : !b.due_date ? -1 : new Date(a.due_date).getTime() - new Date(b.due_date).getTime())
-      if (sort === 'status')  return a.status.localeCompare(b.status)
+      if (sort === 'name')   return a.name.localeCompare(b.name)
+      if (sort === 'due')    return (!a.due_date ? 1 : !b.due_date ? -1 : new Date(a.due_date).getTime() - new Date(b.due_date).getTime())
+      if (sort === 'status') return a.status.localeCompare(b.status)
       return new Date(b.updated_at).getTime() - new Date(a.updated_at).getTime()
     })
 
@@ -252,7 +248,8 @@ function ProjectPicker({
             onChange={e => setSearch(e.target.value)}
             style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 10px', background: 'transparent', color: '#e2e8f0', width: 180 }}
           />
-          <select value={sort} onChange={e => setSort(e.target.value as typeof sort)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 8px', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+          <select value={sort} onChange={e => setSort(e.target.value as typeof sort)}
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '5px 8px', background: '#0f172a', color: '#94a3b8', cursor: 'pointer' }}>
             <option value="updated">last updated</option>
             <option value="name">name</option>
             <option value="due">due date</option>
@@ -301,10 +298,12 @@ function ProjectPicker({
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 10 }}>
           {filtered.map(p => {
             const overdue = isOverdue(p.due_date, p.status)
+            const tc = taskCounts[p.id]
+            const pct = tc && tc.total > 0 ? Math.round((tc.done / tc.total) * 100) : null
+            const progColor = pct === null ? C.g400 : pct < 30 ? C.c400 : pct < 70 ? C.a400 : C.t400
             return (
               <div key={p.id} onClick={() => onSelect(p)} style={{
-                background: '#1e293b',
-                border: '0.5px solid #1e293b',
+                background: '#1e293b', border: '0.5px solid #1e293b',
                 borderRadius: 12, padding: '1rem 1.1rem',
                 cursor: 'pointer', transition: 'border-color 0.15s',
               }}
@@ -321,10 +320,20 @@ function ProjectPicker({
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 8 }}>
                   {(p.tags ?? []).map(t => <Tag key={t} label={t} />)}
                 </div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '0.5px solid #1e293b', paddingTop: 8, marginTop: 4 }}>
-                  <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>
-                    {fmtDate(p.updated_at)}
-                  </span>
+                {/* Task progress bar */}
+                {tc && tc.total > 0 && (
+                  <div style={{ marginBottom: 8 }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 3 }}>
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>{tc.done}/{tc.total} tasks</span>
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>{pct}%</span>
+                    </div>
+                    <div style={{ height: 3, background: '#0f172a', borderRadius: 2, overflow: 'hidden' }}>
+                      <div style={{ height: '100%', borderRadius: 2, background: progColor, width: `${pct}%`, transition: 'width 0.4s' }} />
+                    </div>
+                  </div>
+                )}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', borderTop: '0.5px solid #0f172a', paddingTop: 8, marginTop: 4 }}>
+                  <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>{fmtDate(p.updated_at)}</span>
                   {p.due_date && (
                     <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: overdue ? C.c400 : '#64748b' }}>
                       due {fmtDate(p.due_date)}{overdue ? ' ⚠' : ''}
@@ -365,7 +374,6 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
           <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, textTransform: 'uppercase', letterSpacing: '0.09em', color: '#94a3b8' }}>new project</span>
           <button onClick={onClose} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 16 }}>✕</button>
         </div>
-
         <div style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
           <div><label style={labelStyle}>name *</label><input style={inputStyle} placeholder="Project name" value={form.name ?? ''} onChange={f('name')} /></div>
           <div><label style={labelStyle}>description</label><textarea style={{ ...inputStyle, resize: 'vertical', minHeight: 60 }} placeholder="Brief description" value={form.description ?? ''} onChange={f('description')} /></div>
@@ -376,7 +384,7 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
             <div>
               <label style={labelStyle}>status</label>
-              <select style={{ ...inputStyle, cursor: 'pointer' }} value={form.status} onChange={f('status')}>
+              <select style={{ ...inputStyle, cursor: 'pointer', background: '#0f172a' }} value={form.status} onChange={f('status')}>
                 <option value="draft">draft</option>
                 <option value="active">active</option>
                 <option value="inactive">inactive</option>
@@ -395,17 +403,18 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
             </div>
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
               {(form.tags ?? []).map(t => (
-                <span key={t} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, padding: '2px 8px', borderRadius: 3, background: C.a50, color: C.a600, cursor: 'pointer' }} onClick={() => setForm(prev => ({ ...prev, tags: prev.tags?.filter(x => x !== t) }))}>
+                <span key={t} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, padding: '2px 8px', borderRadius: 3, background: C.a50, color: C.a600, cursor: 'pointer' }}
+                  onClick={() => setForm(prev => ({ ...prev, tags: prev.tags?.filter(x => x !== t) }))}>
                   {t} ✕
                 </span>
               ))}
             </div>
           </div>
         </div>
-
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: '1.5rem', paddingTop: '1rem', borderTop: '1px solid #334155' }}>
           <button onClick={onClose} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: 'none', border: '1px solid #334155', borderRadius: 8, padding: '7px 16px', cursor: 'pointer', color: '#94a3b8' }}>cancel</button>
-          <button onClick={async () => { if (!form.name) return; setSaving(true); await onSave(form); setSaving(false) }} disabled={!form.name || saving} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '7px 20px', cursor: 'pointer', opacity: (!form.name || saving) ? 0.5 : 1 }}>
+          <button onClick={async () => { if (!form.name) return; setSaving(true); await onSave(form); setSaving(false) }} disabled={!form.name || saving}
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, background: C.a400, color: C.a50, border: 'none', borderRadius: 8, padding: '7px 20px', cursor: 'pointer', opacity: (!form.name || saving) ? 0.5 : 1 }}>
             {saving ? 'saving...' : 'create project'}
           </button>
         </div>
@@ -416,34 +425,37 @@ function NewProjectModal({ onClose, onSave }: { onClose: () => void; onSave: (p:
 
 // ─── PROJECT DETAIL ───────────────────────────────────────────────────────────
 function ProjectDetail({
-  project: initProject,
-  onBack,
-  onProjectUpdate,
-  allProjects,
+  project: initProject, onBack, onProjectUpdate, onDelete, allProjects,
 }: {
   project: Project
   onBack: () => void
   onProjectUpdate: (p: Project) => void
+  onDelete: (id: string) => void
   allProjects: Project[]
 }) {
-  const [project, setProject]       = useState<Project>(initProject)
-  const [tasks, setTasks]           = useState<Task[]>([])
-  const [milestones, setMilestones] = useState<Milestone[]>([])
-  const [generalNote, setGeneralNote] = useState<Note | null>(null)
-  const [llmNote, setLlmNote]       = useState<Note | null>(null)
-  const [taskFilter, setTaskFilter] = useState<'all'|'open'|'done'|'p1'>('all')
-  const [newTaskName, setNewTaskName] = useState('')
-  const [newTaskP, setNewTaskP]     = useState<1|2|3>(2)
-  const [newTaskDue, setNewTaskDue] = useState('')
-  const [showNewTask, setShowNewTask] = useState(false)
+  const [project, setProject]           = useState<Project>(initProject)
+  const [tasks, setTasks]               = useState<Task[]>([])
+  const [milestones, setMilestones]     = useState<Milestone[]>([])
+  const [generalNote, setGeneralNote]   = useState<Note | null>(null)
+  const [llmNote, setLlmNote]           = useState<Note | null>(null)
+  const [taskFilter, setTaskFilter]     = useState<'all'|'open'|'done'|'p1'>('all')
+  const [taskView, setTaskView]         = useState<'list'|'kanban'>('list')
+  const [newTaskName, setNewTaskName]   = useState('')
+  const [newTaskP, setNewTaskP]         = useState<1|2|3>(2)
+  const [newTaskDue, setNewTaskDue]     = useState('')
+  const [showNewTask, setShowNewTask]   = useState(false)
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null)
   const [editTaskData, setEditTaskData] = useState<{ name: string; priority: 1|2|3; due_date: string }>({ name: '', priority: 2, due_date: '' })
   const [editingField, setEditingField] = useState<'description'|'goals'|'principles'|null>(null)
   const [editFieldVal, setEditFieldVal] = useState('')
-  const [editingName, setEditingName] = useState(false)
-  const [tempName, setTempName]     = useState(project.name)
-  const [confetti, setConfetti]     = useState(false)
-  const [saving, setSaving]         = useState(false)
+  const [editingName, setEditingName]   = useState(false)
+  const [tempName, setTempName]         = useState(project.name)
+  const [confetti, setConfetti]         = useState(false)
+  const [saving, setSaving]             = useState(false)
+  // Milestone form
+  const [showMilestoneForm, setShowMilestoneForm] = useState(false)
+  const [newMilestoneName, setNewMilestoneName]   = useState('')
+  const [newMilestoneDate, setNewMilestoneDate]   = useState('')
 
   // Load related data
   useEffect(() => {
@@ -462,7 +474,19 @@ function ProjectDetail({
     load()
   }, [project.id])
 
-  // Upsert note helper
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handler = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement).tagName
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+      if (e.key === 'n' || e.key === 'N') { setShowNewTask(v => !v) }
+      if (e.key === 'k' || e.key === 'K') { setTaskView(v => v === 'list' ? 'kanban' : 'list') }
+      if (e.key === 'Escape') { setShowNewTask(false); setEditingTaskId(null); setShowMilestoneForm(false); setEditingField(null) }
+    }
+    window.addEventListener('keydown', handler)
+    return () => window.removeEventListener('keydown', handler)
+  }, [])
+
   const upsertNote = useCallback(async (type: 'general'|'llm', content: string) => {
     const existing = type === 'general' ? generalNote : llmNote
     if (existing) {
@@ -473,20 +497,27 @@ function ProjectDetail({
     }
   }, [generalNote, llmNote, project.id])
 
-  // Update project status
   const updateStatus = async (status: Status) => {
     const { data } = await supabase.from('projects').update({ status }).eq('id', project.id).select().single()
     if (data) { setProject(data as Project); onProjectUpdate(data as Project) }
     if (status === 'completed') setConfetti(true)
   }
 
-  // Complete project
   const completeProject = async () => {
     if (project.status === 'completed') return
     await updateStatus('completed')
   }
 
-  // Add task
+  const deleteProject = async () => {
+    if (!confirm(`Delete project "${project.name}"? This will also delete all its tasks, milestones and notes.`)) return
+    await supabase.from('project_tasks').delete().eq('project_id', project.id)
+    await supabase.from('project_milestones').delete().eq('project_id', project.id)
+    await supabase.from('project_notes').delete().eq('project_id', project.id)
+    await supabase.from('projects').delete().eq('id', project.id)
+    onDelete(project.id)
+    onBack()
+  }
+
   const addTask = async () => {
     if (!newTaskName.trim()) return
     const { data } = await supabase.from('project_tasks').insert({
@@ -497,13 +528,11 @@ function ProjectDetail({
     setNewTaskName(''); setNewTaskDue(''); setShowNewTask(false)
   }
 
-  // Start editing a task
   const startEditTask = (t: Task) => {
     setEditingTaskId(t.id)
     setEditTaskData({ name: t.name, priority: t.priority, due_date: t.due_date ?? '' })
   }
 
-  // Save task edit
   const saveTaskEdit = async (id: string) => {
     const payload = { name: editTaskData.name.trim() || (tasks.find(t => t.id === id)?.name ?? ''), priority: editTaskData.priority, due_date: editTaskData.due_date || null }
     await supabase.from('project_tasks').update(payload).eq('id', id)
@@ -511,41 +540,41 @@ function ProjectDetail({
     setEditingTaskId(null)
   }
 
-  // Update project field inline
   const saveProjectField = async (field: 'description'|'goals'|'principles') => {
     const { data } = await supabase.from('projects').update({ [field]: editFieldVal }).eq('id', project.id).select().single()
     if (data) { setProject(data as Project); onProjectUpdate(data as Project) }
     setEditingField(null)
   }
 
-  // Toggle task
   const toggleTask = async (t: Task) => {
     await supabase.from('project_tasks').update({ done: !t.done }).eq('id', t.id)
     setTasks(prev => prev.map(x => x.id === t.id ? { ...x, done: !x.done } : x))
   }
 
-  // Delete task
   const deleteTask = async (id: string) => {
     await supabase.from('project_tasks').delete().eq('id', id)
     setTasks(prev => prev.filter(t => t.id !== id))
   }
 
-  // Toggle milestone
   const toggleMilestone = async (m: Milestone) => {
     await supabase.from('project_milestones').update({ done: !m.done }).eq('id', m.id)
     setMilestones(prev => prev.map(x => x.id === m.id ? { ...x, done: !x.done } : x))
   }
 
-  // Add milestone
-  const addMilestone = async () => {
-    const name = prompt('Milestone name:')
-    if (!name) return
-    const date = prompt('Date (YYYY-MM-DD):') ?? undefined
-    const { data } = await supabase.from('project_milestones').insert({ project_id: project.id, name, date }).select().single()
-    if (data) setMilestones(prev => [...prev, data as Milestone])
+  const deleteMilestone = async (id: string) => {
+    await supabase.from('project_milestones').delete().eq('id', id)
+    setMilestones(prev => prev.filter(m => m.id !== id))
   }
 
-  // Save project name inline
+  const saveMilestone = async () => {
+    if (!newMilestoneName.trim()) return
+    const { data } = await supabase.from('project_milestones').insert({
+      project_id: project.id, name: newMilestoneName.trim(), date: newMilestoneDate || null,
+    }).select().single()
+    if (data) setMilestones(prev => [...prev, data as Milestone])
+    setNewMilestoneName(''); setNewMilestoneDate(''); setShowMilestoneForm(false)
+  }
+
   const saveProjectName = async () => {
     if (!tempName.trim()) return
     setSaving(true)
@@ -566,7 +595,15 @@ function ProjectDetail({
   const pct = taskProgress(tasks)
   const progColor = pct < 30 ? C.c400 : pct < 70 ? C.a400 : C.t400
 
-  const inputStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '6px 9px', background: 'transparent', color: '#e2e8f0', outline: 'none', resize: 'vertical' as const }
+  const inputStyle: React.CSSProperties = { fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #334155', borderRadius: 8, padding: '6px 9px', background: '#0f172a', color: '#e2e8f0', outline: 'none', resize: 'vertical' as const }
+
+  // Kanban columns
+  const kanbanCols = [
+    { id: 'p1', label: 'P1 — Critical', color: C.c400, tasks: tasks.filter(t => !t.done && t.priority === 1) },
+    { id: 'p2', label: 'P2 — Normal',   color: C.a400, tasks: tasks.filter(t => !t.done && t.priority === 2) },
+    { id: 'p3', label: 'P3 — Low',      color: C.g400, tasks: tasks.filter(t => !t.done && t.priority === 3) },
+    { id: 'done', label: 'Done',        color: C.t400, tasks: tasks.filter(t => t.done) },
+  ]
 
   return (
     <div style={{ padding: '1.25rem 1rem' }}>
@@ -577,25 +614,27 @@ function ProjectDetail({
 
         {editingName ? (
           <input autoFocus value={tempName} onChange={e => setTempName(e.target.value)}
-            onBlur={saveProjectName} onKeyDown={e => { if (e.key==='Enter') saveProjectName(); if (e.key==='Escape') setEditingName(false) }}
+            onBlur={saveProjectName}
+            onKeyDown={e => { if (e.key === 'Enter') saveProjectName(); if (e.key === 'Escape') setEditingName(false) }}
             style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, border: 'none', borderBottom: '1.5px solid '+C.a400, background: 'transparent', color: '#e2e8f0', outline: 'none', minWidth: 200 }} />
         ) : (
-          <span style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, color: '#e2e8f0', cursor: 'text' }} onDoubleClick={() => { setTempName(project.name); setEditingName(true) }} title="double-click to rename">
+          <span style={{ fontFamily: 'Georgia, serif', fontSize: 17, fontWeight: 700, color: '#e2e8f0', cursor: 'text' }}
+            onDoubleClick={() => { setTempName(project.name); setEditingName(true) }} title="double-click to rename">
             {project.name}
           </span>
         )}
 
         <Pill status={project.status} />
 
-        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' }}>
+        <div style={{ marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+          <SmallBtn onClick={deleteProject} danger>✕ delete</SmallBtn>
           <select value={project.status} onChange={e => updateStatus(e.target.value as Status)}
-            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 8, padding: '4px 8px', background: 'transparent', color: '#94a3b8', cursor: 'pointer' }}>
+            style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 8, padding: '4px 8px', background: '#0f172a', color: '#94a3b8', cursor: 'pointer' }}>
             <option value="draft">draft</option>
             <option value="active">active</option>
             <option value="inactive">inactive</option>
             <option value="completed">completed</option>
           </select>
-
           <button onClick={completeProject} disabled={project.status === 'completed'} style={{
             fontFamily: 'var(--font-mono, monospace)', fontSize: 13, letterSpacing: '0.07em', textTransform: 'uppercase',
             background: project.status === 'completed' ? C.g400 : C.gr400,
@@ -608,21 +647,23 @@ function ProjectDetail({
         </div>
       </div>
 
-      {/* Meta */}
+      {/* Meta row */}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 20px', marginBottom: '0.875rem', alignItems: 'center' }}>
         {project.start_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>started <span style={{ color: '#94a3b8' }}>{fmtDate(project.start_date)}</span></span>}
         {project.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>due <span style={{ color: isOverdue(project.due_date, project.status) ? C.c400 : '#94a3b8' }}>{fmtDate(project.due_date)}</span></span>}
         {project.url && <a href={project.url} target="_blank" rel="noopener noreferrer" style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: C.b400 }}>{project.url}</a>}
         {(project.tags ?? []).map(t => <Tag key={t} label={t} />)}
+        <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#475569', marginLeft: 8 }}>shortcuts: N new task · K kanban · Esc close</span>
       </div>
 
+      {/* Description */}
       {(project.description || editingField === 'description') ? (
         editingField === 'description' ? (
           <div style={{ marginBottom: '1.25rem' }}>
             <textarea autoFocus value={editFieldVal} onChange={e => setEditFieldVal(e.target.value)}
               onBlur={() => saveProjectField('description')}
               onKeyDown={e => e.key === 'Escape' && setEditingField(null)}
-              style={{ width: '100%', fontSize: 13, color: '#e2e8f0', lineHeight: 1.6, padding: '10px 14px', background: '#0f172a', borderRadius: 8, border: '1px solid #BA7517', outline: 'none', resize: 'vertical', minHeight: 60, fontFamily: 'inherit' }} />
+              style={{ width: '100%', fontSize: 13, color: '#e2e8f0', lineHeight: 1.6, padding: '10px 14px', background: '#0f172a', borderRadius: 8, border: '1px solid '+C.a400, outline: 'none', resize: 'vertical', minHeight: 60, fontFamily: 'inherit' }} />
           </div>
         ) : (
           <div onClick={() => { setEditingField('description'); setEditFieldVal(project.description ?? '') }}
@@ -641,85 +682,126 @@ function ProjectDetail({
       {/* Two-col layout */}
       <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 300px', gap: 12 }}>
 
-        {/* Left */}
+        {/* Left column */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
           {/* Tasks panel */}
           <PanelCard>
-            <PanelHeader title="tasks" action={<SmallBtn onClick={() => setShowNewTask(v => !v)}>+ add task</SmallBtn>} />
+            <PanelHeader title="tasks" action={
+              <div style={{ display: 'flex', gap: 5 }}>
+                <SmallBtn onClick={() => setTaskView(v => v === 'list' ? 'kanban' : 'list')}>
+                  {taskView === 'list' ? '⊞ kanban' : '☰ list'}
+                </SmallBtn>
+                <SmallBtn onClick={() => setShowNewTask(v => !v)}>+ add task</SmallBtn>
+              </div>
+            } />
 
-            {/* Task filter chips */}
-            <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
-              {(['all','open','done','p1'] as const).map(f => (
-                <button key={f} onClick={() => setTaskFilter(f)} style={{
-                  fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '2px 8px',
-                  borderRadius: 20, border: '0.5px solid #334155',
-                  background: taskFilter === f ? C.g900 : 'none',
-                  color: taskFilter === f ? C.g50 : '#64748b',
-                  cursor: 'pointer',
-                }}>{f}</button>
-              ))}
-            </div>
+            {taskView === 'list' && (
+              <>
+                {/* Task filter chips */}
+                <div style={{ display: 'flex', gap: 4, marginBottom: 10 }}>
+                  {(['all','open','done','p1'] as const).map(f => (
+                    <button key={f} onClick={() => setTaskFilter(f)} style={{
+                      fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '2px 8px',
+                      borderRadius: 20, border: '0.5px solid #334155',
+                      background: taskFilter === f ? C.g900 : 'none',
+                      color: taskFilter === f ? C.g50 : '#64748b',
+                      cursor: 'pointer',
+                    }}>{f}</button>
+                  ))}
+                </div>
 
-            {/* Task list */}
-            <div>
-              {filteredTasks.map(t => (
-                editingTaskId === t.id ? (
-                  <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 0', borderBottom: '0.5px solid #1e293b' }}>
-                    <input
-                      autoFocus
-                      value={editTaskData.name}
-                      onChange={e => setEditTaskData(prev => ({ ...prev, name: e.target.value }))}
-                      onKeyDown={e => { if (e.key === 'Enter') saveTaskEdit(t.id); if (e.key === 'Escape') setEditingTaskId(null) }}
-                      style={{ flex: 1, fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid #BA7517', borderRadius: 6, padding: '4px 8px', background: '#0f172a', color: '#e2e8f0', outline: 'none' }}
-                    />
-                    <select value={editTaskData.priority} onChange={e => setEditTaskData(prev => ({ ...prev, priority: Number(e.target.value) as 1|2|3 }))}
-                      style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 6, padding: '4px 6px', background: '#0f172a', color: '#94a3b8', cursor: 'pointer' }}>
-                      <option value={1}>P1</option><option value={2}>P2</option><option value={3}>P3</option>
-                    </select>
-                    <input type="date" value={editTaskData.due_date}
-                      onChange={e => setEditTaskData(prev => ({ ...prev, due_date: e.target.value }))}
-                      style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 6, padding: '4px 6px', background: '#0f172a', color: '#94a3b8', outline: 'none' }}
-                    />
-                    <button onClick={() => saveTaskEdit(t.id)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: C.a400, color: C.a50, border: 'none', borderRadius: 6, padding: '4px 10px', cursor: 'pointer' }}>save</button>
-                    <button onClick={() => setEditingTaskId(null)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: 'none', border: '0.5px solid #334155', borderRadius: 6, padding: '4px 8px', cursor: 'pointer', color: '#64748b' }}>✕</button>
-                  </div>
-                ) : (
-                <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '7px 0', borderBottom: '0.5px solid #1e293b' }}
-                  onMouseEnter={e => { (e.currentTarget.querySelector<HTMLElement>('.task-actions')!.style.opacity = '1') }}
-                  onMouseLeave={e => { (e.currentTarget.querySelector<HTMLElement>('.task-actions')!.style.opacity = '0') }}
-                >
-                  <div onClick={() => toggleTask(t)} style={{
-                    width: 15, height: 15, borderRadius: 3, flexShrink: 0, marginTop: 1, cursor: 'pointer',
-                    border: t.done ? 'none' : '0.5px solid #334155',
-                    background: t.done ? C.t400 : 'none',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center',
-                  }}>
-                    {t.done && <span style={{ color: 'white', fontSize: 9, lineHeight: 1 }}>✓</span>}
-                  </div>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontSize: 12, color: t.done ? '#64748b' : '#e2e8f0', textDecoration: t.done ? 'line-through' : 'none', lineHeight: 1.4 }}>{t.name}</div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                      <div style={{ width: 5, height: 5, borderRadius: '50%', background: PRIORITY_COLORS[t.priority], flexShrink: 0 }} />
-                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>P{t.priority}</span>
-                      {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: (!t.done && isOverdue(t.due_date, 'active')) ? C.c400 : '#64748b' }}>{fmtDate(t.due_date)}{(!t.done && isOverdue(t.due_date, 'active')) ? ' ⚠' : ''}</span>}
+                {/* Task list */}
+                <div>
+                  {filteredTasks.map(t => (
+                    editingTaskId === t.id ? (
+                      <div key={t.id} style={{ display: 'flex', alignItems: 'center', gap: 6, padding: '6px 0', borderBottom: '0.5px solid #1e293b', flexWrap: 'wrap' }}>
+                        <input autoFocus value={editTaskData.name}
+                          onChange={e => setEditTaskData(prev => ({ ...prev, name: e.target.value }))}
+                          onKeyDown={e => { if (e.key === 'Enter') saveTaskEdit(t.id); if (e.key === 'Escape') setEditingTaskId(null) }}
+                          style={{ flex: 1, minWidth: 120, fontFamily: 'var(--font-mono, monospace)', fontSize: 11, border: '0.5px solid '+C.a400, borderRadius: 6, padding: '4px 8px', background: '#0f172a', color: '#e2e8f0', outline: 'none' }}
+                        />
+                        <select value={editTaskData.priority} onChange={e => setEditTaskData(prev => ({ ...prev, priority: Number(e.target.value) as 1|2|3 }))}
+                          style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 6, padding: '4px 6px', background: '#0f172a', color: '#94a3b8', cursor: 'pointer' }}>
+                          <option value={1}>P1</option><option value={2}>P2</option><option value={3}>P3</option>
+                        </select>
+                        <input type="date" value={editTaskData.due_date}
+                          onChange={e => setEditTaskData(prev => ({ ...prev, due_date: e.target.value }))}
+                          style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, border: '0.5px solid #334155', borderRadius: 6, padding: '4px 6px', background: '#0f172a', color: '#94a3b8', outline: 'none' }}
+                        />
+                        <button onClick={() => saveTaskEdit(t.id)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: C.a400, color: C.a50, border: 'none', borderRadius: 6, padding: '4px 10px', cursor: 'pointer' }}>save</button>
+                        <button onClick={() => setEditingTaskId(null)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: 'none', border: '0.5px solid #334155', borderRadius: 6, padding: '4px 8px', cursor: 'pointer', color: '#64748b' }}>✕</button>
+                      </div>
+                    ) : (
+                      <div key={t.id} style={{ display: 'flex', alignItems: 'flex-start', gap: 8, padding: '7px 0', borderBottom: '0.5px solid #1e293b' }}
+                        onMouseEnter={e => { const el = e.currentTarget.querySelector<HTMLElement>('.task-actions'); if (el) el.style.opacity = '1' }}
+                        onMouseLeave={e => { const el = e.currentTarget.querySelector<HTMLElement>('.task-actions'); if (el) el.style.opacity = '0' }}
+                      >
+                        <div onClick={() => toggleTask(t)} style={{
+                          width: 15, height: 15, borderRadius: 3, flexShrink: 0, marginTop: 1, cursor: 'pointer',
+                          border: t.done ? 'none' : '0.5px solid #334155',
+                          background: t.done ? C.t400 : 'none',
+                          display: 'flex', alignItems: 'center', justifyContent: 'center',
+                        }}>
+                          {t.done && <span style={{ color: 'white', fontSize: 9, lineHeight: 1 }}>✓</span>}
+                        </div>
+                        <div style={{ flex: 1, minWidth: 0 }}>
+                          <div style={{ fontSize: 12, color: t.done ? '#64748b' : '#e2e8f0', textDecoration: t.done ? 'line-through' : 'none', lineHeight: 1.4 }}>{t.name}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                            <div style={{ width: 5, height: 5, borderRadius: '50%', background: PRIORITY_COLORS[t.priority], flexShrink: 0 }} />
+                            <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>P{t.priority}</span>
+                            {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: (!t.done && isOverdue(t.due_date, 'active')) ? C.c400 : '#64748b' }}>{fmtDate(t.due_date)}{(!t.done && isOverdue(t.due_date, 'active')) ? ' ⚠' : ''}</span>}
+                          </div>
+                        </div>
+                        <div className="task-actions" style={{ display: 'flex', gap: 3, opacity: 0, transition: 'opacity .1s' }}>
+                          <button onClick={() => startEditTask(t)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 10, padding: '2px 5px', borderRadius: 3 }}>✎</button>
+                          <button onClick={() => deleteTask(t.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 11, padding: '2px 4px', borderRadius: 3 }}>✕</button>
+                        </div>
+                      </div>
+                    )
+                  ))}
+                  {tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', padding: '1rem 0', textAlign: 'center' }}>no tasks yet — press N to add</div>}
+                </div>
+              </>
+            )}
+
+            {/* Kanban view */}
+            {taskView === 'kanban' && (
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr))', gap: 8 }}>
+                {kanbanCols.map(col => (
+                  <div key={col.id}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginBottom: 8 }}>
+                      <div style={{ width: 6, height: 6, borderRadius: '50%', background: col.color, flexShrink: 0 }} />
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b', textTransform: 'uppercase', letterSpacing: '0.07em' }}>{col.label}</span>
+                      <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#334155', marginLeft: 'auto' }}>{col.tasks.length}</span>
+                    </div>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                      {col.tasks.map(t => (
+                        <div key={t.id} style={{ background: '#0f172a', borderRadius: 6, padding: '7px 8px', border: '0.5px solid #1e293b' }}>
+                          <div style={{ fontSize: 11, color: col.id === 'done' ? '#64748b' : '#e2e8f0', lineHeight: 1.4, textDecoration: col.id === 'done' ? 'line-through' : 'none', marginBottom: 4 }}>{t.name}</div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                            <div style={{ width: 5, height: 5, borderRadius: '50%', background: PRIORITY_COLORS[t.priority] }} />
+                            {t.due_date && <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 8, color: isOverdue(t.due_date, 'active') && !t.done ? C.c400 : '#475569' }}>{fmtDate(t.due_date)}</span>}
+                            <button onClick={() => toggleTask(t)} style={{ marginLeft: 'auto', fontFamily: 'var(--font-mono, monospace)', fontSize: 8, background: 'none', border: '0.5px solid #334155', borderRadius: 4, padding: '1px 5px', cursor: 'pointer', color: '#64748b' }}>
+                              {col.id === 'done' ? '↩' : '✓'}
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                      {col.tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#1e3a5f', textAlign: 'center', padding: '8px 0', border: '1px dashed #1e293b', borderRadius: 6 }}>empty</div>}
                     </div>
                   </div>
-                  <div className="task-actions" style={{ display: 'flex', gap: 3, opacity: 0, transition: 'opacity .1s' }}>
-                    <button onClick={() => startEditTask(t)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 10, padding: '2px 5px', borderRadius: 3 }}>✎</button>
-                    <button className="del-btn" onClick={() => deleteTask(t.id)} style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 11, padding: '2px 4px', borderRadius: 3 }}>✕</button>
-                  </div>
-                </div>
-                )
-              ))}
-              {tasks.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', padding: '1rem 0', textAlign: 'center' }}>no tasks yet</div>}
-            </div>
+                ))}
+              </div>
+            )}
 
             {/* New task input */}
             {showNewTask && (
               <div style={{ display: 'flex', gap: 6, marginTop: 10, flexWrap: 'wrap' }}>
-                <input style={{ ...inputStyle, flex: 1, minWidth: 140 }} placeholder="task name..." value={newTaskName} onChange={e => setNewTaskName(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTask()} autoFocus />
-                <select value={newTaskP} onChange={e => setNewTaskP(Number(e.target.value) as 1|2|3)} style={{ ...inputStyle, cursor: 'pointer', width: 60 }}>
+                <input style={{ ...inputStyle, flex: 1, minWidth: 140 }} placeholder="task name... (Enter to save)" value={newTaskName}
+                  onChange={e => setNewTaskName(e.target.value)} onKeyDown={e => e.key === 'Enter' && addTask()} autoFocus />
+                <select value={newTaskP} onChange={e => setNewTaskP(Number(e.target.value) as 1|2|3)}
+                  style={{ ...inputStyle, cursor: 'pointer', width: 60, background: '#0f172a' }}>
                   <option value={1}>P1</option>
                   <option value={2}>P2</option>
                   <option value={3}>P3</option>
@@ -736,7 +818,6 @@ function ProjectDetail({
             <PanelHeader title="goals & principles" action={
               <SmallBtn onClick={() => { setEditingField('goals'); setEditFieldVal(project.goals ?? '') }}>✎ edit</SmallBtn>
             } />
-
             {editingField === 'goals' ? (
               <div style={{ marginBottom: 12 }}>
                 <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', display: 'block', marginBottom: 4 }}>goals (one per line)</label>
@@ -749,8 +830,7 @@ function ProjectDetail({
                   const v = e.target.value
                   await supabase.from('projects').update({ principles: v }).eq('id', project.id)
                   setProject(prev => ({ ...prev, principles: v }))
-                }}
-                  style={{ ...inputStyle, width: '100%', minHeight: 60 }} />
+                }} style={{ ...inputStyle, width: '100%', minHeight: 60 }} />
               </div>
             ) : (
               <>
@@ -776,7 +856,6 @@ function ProjectDetail({
                 )}
               </>
             )}
-
             <label style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, textTransform: 'uppercase', letterSpacing: '0.08em', color: '#64748b', display: 'block', marginBottom: 5 }}>llm notes / ai context</label>
             <textarea
               style={{ ...inputStyle, width: '100%', minHeight: 80 }}
@@ -787,7 +866,7 @@ function ProjectDetail({
           </PanelCard>
         </div>
 
-        {/* Right */}
+        {/* Right column */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
 
           {/* Progress */}
@@ -798,7 +877,7 @@ function ProjectDetail({
                 <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#64748b' }}>tasks</span>
                 <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, color: '#94a3b8', fontWeight: 500 }}>{pct}%</span>
               </div>
-              <div style={{ height: 5, background: '#1e293b', borderRadius: 3, overflow: 'hidden' }}>
+              <div style={{ height: 5, background: '#0f172a', borderRadius: 3, overflow: 'hidden' }}>
                 <div style={{ height: '100%', borderRadius: 3, background: progColor, width: `${pct}%`, transition: 'width 0.4s' }} />
               </div>
             </div>
@@ -816,15 +895,39 @@ function ProjectDetail({
 
           {/* Milestones */}
           <PanelCard>
-            <PanelHeader title="milestones" action={<SmallBtn onClick={addMilestone}>+ add</SmallBtn>} />
-            {milestones.length === 0 && <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', textAlign: 'center', padding: '0.5rem 0' }}>no milestones</div>}
+            <PanelHeader title="milestones" action={
+              <SmallBtn onClick={() => setShowMilestoneForm(v => !v)}>+ add</SmallBtn>
+            } />
+            {milestones.length === 0 && !showMilestoneForm && (
+              <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#64748b', textAlign: 'center', padding: '0.5rem 0' }}>no milestones</div>
+            )}
             {milestones.map(m => (
-              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '0.5px solid #1e293b' }}>
+              <div key={m.id} style={{ display: 'flex', alignItems: 'center', gap: 8, padding: '6px 0', borderBottom: '0.5px solid #1e293b' }}
+                onMouseEnter={e => { const el = e.currentTarget.querySelector<HTMLElement>('.m-del'); if (el) el.style.opacity = '1' }}
+                onMouseLeave={e => { const el = e.currentTarget.querySelector<HTMLElement>('.m-del'); if (el) el.style.opacity = '0' }}
+              >
                 <div onClick={() => toggleMilestone(m)} style={{ width: 10, height: 10, background: m.done ? C.gr400 : C.a400, transform: 'rotate(45deg)', borderRadius: 1, flexShrink: 0, cursor: 'pointer' }} />
                 <span style={{ fontSize: 12, color: m.done ? '#64748b' : '#e2e8f0', textDecoration: m.done ? 'line-through' : 'none', flex: 1 }}>{m.name}</span>
                 <span style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, color: '#64748b' }}>{fmtDate(m.date)}</span>
+                <button className="m-del" onClick={() => deleteMilestone(m.id)}
+                  style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', fontSize: 10, padding: '1px 3px', opacity: 0, transition: 'opacity .1s', borderRadius: 3 }}>✕</button>
               </div>
             ))}
+            {/* Inline milestone form */}
+            {showMilestoneForm && (
+              <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 0', borderTop: '0.5px solid #334155' }}>
+                <input autoFocus placeholder="Milestone name" value={newMilestoneName}
+                  onChange={e => setNewMilestoneName(e.target.value)}
+                  onKeyDown={e => { if (e.key === 'Enter') saveMilestone(); if (e.key === 'Escape') setShowMilestoneForm(false) }}
+                  style={{ ...inputStyle, width: '100%', fontSize: 12 }} />
+                <input type="date" value={newMilestoneDate} onChange={e => setNewMilestoneDate(e.target.value)}
+                  style={{ ...inputStyle, width: '100%', fontSize: 12 }} />
+                <div style={{ display: 'flex', gap: 5 }}>
+                  <button onClick={saveMilestone} style={{ flex: 1, fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: C.a400, color: C.a50, border: 'none', borderRadius: 6, padding: '5px 0', cursor: 'pointer' }}>save</button>
+                  <button onClick={() => setShowMilestoneForm(false)} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 10, background: 'none', border: '0.5px solid #334155', borderRadius: 6, padding: '5px 10px', cursor: 'pointer', color: '#64748b' }}>✕</button>
+                </div>
+              </div>
+            )}
           </PanelCard>
 
           {/* Project notes */}
@@ -838,20 +941,16 @@ function ProjectDetail({
             />
           </PanelCard>
 
-          {/* Bindings — related projects by shared tags */}
+          {/* Bindings */}
           {(() => {
             const myTags = project.tags ?? []
-            const related = allProjects.filter(p =>
-              p.id !== project.id && (p.tags ?? []).some(t => myTags.includes(t))
-            )
+            const related = allProjects.filter(p => p.id !== project.id && (p.tags ?? []).some(t => myTags.includes(t)))
             if (!myTags.length && !related.length) return null
             return (
               <PanelCard>
                 <PanelHeader title="related projects" />
                 {related.length === 0 ? (
-                  <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#334155', textAlign: 'center', padding: '0.5rem 0' }}>
-                    no projects share these tags yet
-                  </div>
+                  <div style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 11, color: '#334155', textAlign: 'center', padding: '0.5rem 0' }}>no projects share these tags yet</div>
                 ) : related.map(p => {
                   const sharedTags = (p.tags ?? []).filter(t => myTags.includes(t))
                   const { bg, color } = STATUS_COLORS[p.status]
@@ -863,7 +962,7 @@ function ProjectDetail({
                       </div>
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 3 }}>
                         {sharedTags.map(t => (
-                          <span key={t} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '1px 6px', borderRadius: 3, background: '#BA7517', color: '#FAEEDA', letterSpacing: '0.04em' }}>{t}</span>
+                          <span key={t} style={{ fontFamily: 'var(--font-mono, monospace)', fontSize: 9, padding: '1px 6px', borderRadius: 3, background: C.a400, color: C.a50, letterSpacing: '0.04em' }}>{t}</span>
                         ))}
                       </div>
                     </div>
@@ -875,7 +974,6 @@ function ProjectDetail({
         </div>
       </div>
 
-      {/* Confetti */}
       {confetti && <ConfettiBurst onDone={() => setConfetti(false)} />}
     </div>
   )
@@ -893,17 +991,14 @@ function ConfettiBurst({ onDone }: { onDone: () => void }) {
     size: 5 + Math.random() * 6,
     pill: Math.random() > 0.5,
   }))
-
   useEffect(() => { const t = setTimeout(onDone, 4000); return () => clearTimeout(t) }, [onDone])
-
   return (
     <div style={{ position: 'fixed', inset: 0, pointerEvents: 'none', zIndex: 9999 }}>
       <style>{`@keyframes cffall{0%{opacity:1;transform:translateY(-10px) rotate(0deg)}100%{opacity:0;transform:translateY(100vh) rotate(720deg)}}`}</style>
       {pieces.map(p => (
         <div key={p.id} style={{
           position: 'absolute', left: `${p.left}%`, top: 0,
-          width: p.size, height: p.size,
-          background: p.color,
+          width: p.size, height: p.size, background: p.color,
           borderRadius: p.pill ? '50%' : 1,
           animation: `cffall ${p.dur}s ${p.delay}s ease-in forwards`,
         }} />
@@ -914,16 +1009,28 @@ function ConfettiBurst({ onDone }: { onDone: () => void }) {
 
 // ─── ROOT PAGE ────────────────────────────────────────────────────────────────
 export default function TasksPage() {
-  const [view, setView]             = useState<'picker'|'detail'>('picker')
-  const [projects, setProjects]     = useState<Project[]>([])
-  const [selected, setSelected]     = useState<Project | null>(null)
-  const [loading, setLoading]       = useState(true)
-  const [showNew, setShowNew]       = useState(false)
+  const [view, setView]         = useState<'picker'|'detail'>('picker')
+  const [projects, setProjects] = useState<Project[]>([])
+  const [selected, setSelected] = useState<Project | null>(null)
+  const [loading, setLoading]   = useState(true)
+  const [showNew, setShowNew]   = useState(false)
+  const [taskCounts, setTaskCounts] = useState<Record<string, TaskCounts>>({})
 
   useEffect(() => {
     const load = async () => {
-      const { data } = await supabase.from('projects').select('*').order('updated_at', { ascending: false })
-      setProjects((data ?? []) as Project[])
+      const [{ data: pData }, { data: tData }] = await Promise.all([
+        supabase.from('projects').select('*').order('updated_at', { ascending: false }),
+        supabase.from('project_tasks').select('project_id, done'),
+      ])
+      setProjects((pData ?? []) as Project[])
+      // Build task counts map
+      const counts: Record<string, TaskCounts> = {}
+      for (const t of (tData ?? []) as { project_id: string; done: boolean }[]) {
+        if (!counts[t.project_id]) counts[t.project_id] = { total: 0, done: 0 }
+        counts[t.project_id].total++
+        if (t.done) counts[t.project_id].done++
+      }
+      setTaskCounts(counts)
       setLoading(false)
     }
     load()
@@ -931,9 +1038,15 @@ export default function TasksPage() {
 
   const handleSelect = (p: Project) => { setSelected(p); setView('detail') }
   const handleBack   = () => { setView('picker'); setSelected(null) }
+
   const handleProjectUpdate = (p: Project) => {
     setProjects(prev => prev.map(x => x.id === p.id ? p : x))
     setSelected(p)
+  }
+
+  const handleDelete = (id: string) => {
+    setProjects(prev => prev.filter(p => p.id !== id))
+    setTaskCounts(prev => { const n = { ...prev }; delete n[id]; return n })
   }
 
   const handleNewProject = async (form: Partial<Project>) => {
@@ -964,6 +1077,7 @@ export default function TasksPage() {
           <ProjectPicker
             projects={projects}
             loading={loading}
+            taskCounts={taskCounts}
             onSelect={handleSelect}
             onNew={() => setShowNew(true)}
             onImport={handleImport}
@@ -975,6 +1089,7 @@ export default function TasksPage() {
             project={selected}
             onBack={handleBack}
             onProjectUpdate={handleProjectUpdate}
+            onDelete={handleDelete}
             allProjects={projects}
           />
         )}
