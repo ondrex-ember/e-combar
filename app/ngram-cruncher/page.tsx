@@ -112,9 +112,10 @@ function parseCSV(text: string): { rows: ParsedRow[]; dateRange: string; currenc
   let dateRange = ''
   let headerIdx = -1
 
-  // Find header row
+  // Find header row — must contain both 'search term' AND 'clicks' to avoid matching the report title
   for (let i = 0; i < Math.min(10, lines.length); i++) {
-    if (lines[i].toLowerCase().includes('search term') && lines[i].includes(',')) {
+    const lower = lines[i].toLowerCase()
+    if (lower.includes('search term') && lower.includes('clicks') && lower.includes('match type')) {
       headerIdx = i
       break
     }
