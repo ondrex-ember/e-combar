@@ -1,0 +1,1201 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>StaticDB — Universal Static Database Generator</title>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root {
+  --bg: #101114;
+  --surface: #18191e;
+  --surface2: #1f2128;
+  --surface3: #272930;
+  --ink: #e4e5ea;
+  --ink2: #888b99;
+  --ink3: #555868;
+  --accent: #5b8af5;
+  --accent-dim: rgba(91,138,245,.1);
+  --accent-strong: #4070e0;
+  --green: #2fcc71;
+  --green-dim: rgba(47,204,113,.1);
+  --red: #e74c3c;
+  --red-dim: rgba(231,76,60,.1);
+  --amber: #f1a83e;
+  --amber-dim: rgba(241,168,62,.1);
+  --purple: #a77bff;
+  --purple-dim: rgba(167,123,255,.1);
+  --cyan: #3ec8d8;
+  --cyan-dim: rgba(62,200,216,.1);
+  --border: #2a2c34;
+  --border2: #363840;
+  --radius: 8px;
+  --radius-sm: 5px;
+  --font: 'IBM Plex Sans', -apple-system, sans-serif;
+  --mono: 'IBM Plex Mono', monospace;
+  --sidebar-w: 240px;
+  --topbar-h: 48px;
+}
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+body { font-family: var(--font); background: var(--bg); color: var(--ink); min-height: 100vh; font-size: 13px; }
+::-webkit-scrollbar { width: 5px; height: 5px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--ink3); border-radius: 3px; }
+
+/* ═══ LAYOUT ═══ */
+.app { display: grid; grid-template-columns: var(--sidebar-w) 1fr; grid-template-rows: var(--topbar-h) 1fr; min-height: 100vh; }
+
+/* ═══ TOPBAR ═══ */
+.topbar {
+  grid-column: 1 / -1; grid-row: 1;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 0 20px; z-index: 20;
+}
+.topbar-left { display: flex; align-items: center; gap: 14px; }
+.topbar-logo {
+  font-weight: 700; font-size: 14px;
+  display: flex; align-items: center; gap: 7px;
+}
+.topbar-logo .icon {
+  background: var(--accent); color: #fff; width: 22px; height: 22px;
+  border-radius: 5px; display: flex; align-items: center; justify-content: center;
+  font-size: 11px; font-weight: 700;
+}
+.topbar-project {
+  font-family: var(--mono); font-size: 12px; color: var(--ink2);
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: var(--radius-sm); padding: 3px 10px;
+  cursor: pointer; max-width: 200px; overflow: hidden; text-overflow: ellipsis;
+}
+.topbar-right { display: flex; align-items: center; gap: 8px; }
+.topbar-stat { font-size: 11px; color: var(--ink3); font-family: var(--mono); }
+.topbar-stat strong { color: var(--ink2); }
+
+/* ═══ SIDEBAR ═══ */
+.sidebar {
+  grid-column: 1; grid-row: 2;
+  background: var(--surface); border-right: 1px solid var(--border);
+  display: flex; flex-direction: column;
+  overflow-y: auto;
+}
+.sb-section { padding: 14px 12px 6px; }
+.sb-label {
+  font-size: 9px; font-weight: 700; letter-spacing: 0.12em;
+  text-transform: uppercase; color: var(--ink3); margin-bottom: 8px;
+  padding: 0 8px;
+}
+.sb-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: var(--radius-sm);
+  cursor: pointer; transition: all 0.1s; color: var(--ink2);
+  font-size: 12px; font-weight: 500;
+}
+.sb-item:hover { background: var(--surface2); color: var(--ink); }
+.sb-item.active { background: var(--accent-dim); color: var(--accent); }
+.sb-item .sb-icon { width: 18px; text-align: center; font-size: 13px; flex-shrink: 0; }
+.sb-item .sb-count {
+  margin-left: auto; font-family: var(--mono); font-size: 10px;
+  background: var(--surface3); padding: 1px 6px; border-radius: 10px;
+}
+.sb-add {
+  display: flex; align-items: center; gap: 6px;
+  padding: 6px 10px; margin: 4px 12px 12px;
+  border-radius: var(--radius-sm); border: 1px dashed var(--border2);
+  background: none; color: var(--ink3); font-size: 11px;
+  font-family: var(--font); cursor: pointer; transition: all 0.1s;
+}
+.sb-add:hover { border-color: var(--accent); color: var(--accent); }
+.sb-divider { height: 1px; background: var(--border); margin: 4px 12px; }
+
+/* ═══ MAIN ═══ */
+.main-area { grid-column: 2; grid-row: 2; overflow-y: auto; padding: 24px; }
+.pane { display: none; }
+.pane.active { display: block; }
+
+/* ═══ BUTTONS ═══ */
+.btn {
+  padding: 6px 14px; border-radius: var(--radius-sm); border: none;
+  font-family: var(--font); font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: all 0.1s; display: inline-flex;
+  align-items: center; gap: 5px; white-space: nowrap;
+}
+.btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.btn-accent { background: var(--accent); color: #fff; }
+.btn-accent:hover:not(:disabled) { background: var(--accent-strong); }
+.btn-ghost { background: none; border: 1px solid var(--border); color: var(--ink2); }
+.btn-ghost:hover:not(:disabled) { border-color: var(--ink); color: var(--ink); }
+.btn-green { background: var(--green-dim); color: var(--green); border: 1px solid rgba(47,204,113,.25); }
+.btn-green:hover:not(:disabled) { background: rgba(47,204,113,.2); }
+.btn-red { background: var(--red-dim); color: var(--red); border: 1px solid rgba(231,76,60,.25); }
+.btn-red:hover:not(:disabled) { background: rgba(231,76,60,.2); }
+.btn-sm { padding: 3px 9px; font-size: 11px; }
+
+/* ═══ FORMS ═══ */
+.field { margin-bottom: 12px; }
+.field label { display: block; font-size: 10px; font-weight: 600; letter-spacing: 0.08em; text-transform: uppercase; color: var(--ink3); margin-bottom: 4px; }
+.inp, .sel {
+  width: 100%; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius-sm);
+  background: var(--surface2); color: var(--ink); font-family: var(--font); font-size: 13px;
+  outline: none; transition: border-color 0.1s;
+}
+.inp:focus, .sel:focus { border-color: var(--accent); }
+.inp::placeholder { color: var(--ink3); }
+.inp-sm { padding: 5px 8px; font-size: 12px; }
+textarea.inp { min-height: 54px; resize: vertical; font-size: 12px; line-height: 1.5; }
+.row { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; }
+
+/* ═══ CARDS ═══ */
+.card {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 16px; margin-bottom: 12px;
+}
+.card-title { font-size: 14px; font-weight: 700; margin-bottom: 10px; display: flex; align-items: center; gap: 8px; }
+
+/* ═══ TABLES ═══ */
+.tw { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); }
+.dt { width: 100%; border-collapse: collapse; font-size: 12px; }
+.dt th {
+  text-align: left; padding: 8px 12px; font-size: 10px; font-weight: 700;
+  letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink3);
+  background: var(--surface); border-bottom: 1px solid var(--border);
+  position: sticky; top: 0; z-index: 1; white-space: nowrap;
+}
+.dt td { padding: 7px 12px; border-bottom: 1px solid var(--border); vertical-align: middle; }
+.dt tr:last-child td { border-bottom: none; }
+.dt tr:hover td { background: var(--surface2); }
+.dt .mono { font-family: var(--mono); font-size: 11px; color: var(--ink2); }
+.dt .cell-tag {
+  display: inline-block; padding: 1px 6px; border-radius: 3px;
+  font-size: 10px; font-weight: 500; margin: 1px 2px;
+  background: var(--surface3); color: var(--ink2);
+}
+.dt .cell-ref { color: var(--accent); cursor: pointer; }
+.dt .cell-ref:hover { text-decoration: underline; }
+.dt .cell-bool-true { color: var(--green); }
+.dt .cell-bool-false { color: var(--red); opacity: 0.5; }
+.inline-inp {
+  background: var(--surface2); border: 1px solid var(--border);
+  border-radius: 3px; padding: 4px 7px; color: var(--ink);
+  font-family: var(--font); font-size: 12px; outline: none; width: 100%;
+}
+.inline-inp:focus { border-color: var(--accent); }
+
+/* ═══ SCHEMA FIELD LIST ═══ */
+.schema-field {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 12px; border: 1px solid var(--border);
+  border-radius: var(--radius-sm); margin-bottom: 6px;
+  background: var(--surface); transition: all 0.1s;
+  cursor: grab;
+}
+.schema-field:hover { border-color: var(--border2); }
+.schema-field .sf-grip { color: var(--ink3); font-size: 10px; cursor: grab; }
+.schema-field .sf-key { font-weight: 600; min-width: 100px; }
+.schema-field .sf-type {
+  font-family: var(--mono); font-size: 10px; padding: 2px 7px;
+  border-radius: 3px; font-weight: 500;
+}
+.sf-type.string { background: var(--green-dim); color: var(--green); }
+.sf-type.number { background: var(--amber-dim); color: var(--amber); }
+.sf-type.boolean { background: var(--purple-dim); color: var(--purple); }
+.sf-type.enum { background: var(--cyan-dim); color: var(--cyan); }
+.sf-type.array { background: var(--accent-dim); color: var(--accent); }
+.sf-type.ref { background: var(--red-dim); color: var(--red); }
+.schema-field .sf-req { font-size: 9px; color: var(--red); font-weight: 700; }
+.schema-field .sf-meta { font-size: 10px; color: var(--ink3); margin-left: auto; }
+.schema-field .sf-actions { display: flex; gap: 4px; margin-left: 8px; }
+
+/* ═══ DROPZONE ═══ */
+.dropzone {
+  border: 2px dashed var(--border2); border-radius: var(--radius);
+  padding: 28px; text-align: center; color: var(--ink3);
+  cursor: pointer; transition: all 0.15s; margin-bottom: 16px;
+}
+.dropzone:hover, .dropzone.over { border-color: var(--accent); background: var(--accent-dim); color: var(--ink); }
+.dropzone input[type="file"] { display: none; }
+.dropzone .dz-icon { font-size: 28px; margin-bottom: 6px; }
+
+/* ═══ JSON PREVIEW ═══ */
+.json-pre {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 14px;
+  font-family: var(--mono); font-size: 11px; line-height: 1.6;
+  color: var(--ink2); max-height: 380px; overflow: auto;
+  white-space: pre-wrap; word-break: break-all;
+}
+.json-pre .jk { color: var(--cyan); }
+.json-pre .js { color: var(--green); }
+.json-pre .jn { color: var(--amber); }
+
+/* ═══ GITHUB ═══ */
+.gh-box {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--radius); padding: 18px; margin-top: 20px;
+}
+
+/* ═══ ALERT ═══ */
+.alert {
+  padding: 8px 12px; border-radius: var(--radius-sm); font-size: 12px;
+  margin-bottom: 12px; display: none; align-items: center; gap: 6px;
+}
+.alert.show { display: flex; }
+.alert-ok { background: var(--green-dim); border: 1px solid rgba(47,204,113,.25); color: var(--green); }
+.alert-err { background: var(--red-dim); border: 1px solid rgba(231,76,60,.25); color: var(--red); }
+.alert-warn { background: var(--amber-dim); border: 1px solid rgba(241,168,62,.25); color: var(--amber); }
+
+/* ═══ EMPTY ═══ */
+.empty { text-align: center; padding: 40px; color: var(--ink3); }
+.empty .icon { font-size: 32px; margin-bottom: 8px; display: block; }
+.empty strong { display: block; color: var(--ink2); font-size: 15px; margin-bottom: 4px; }
+
+/* ═══ MODAL ═══ */
+.modal-overlay {
+  position: fixed; inset: 0; background: rgba(0,0,0,.6); z-index: 100;
+  display: none; align-items: center; justify-content: center; padding: 20px;
+}
+.modal-overlay.open { display: flex; }
+.modal {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: 12px; padding: 24px; max-width: 520px; width: 100%;
+  max-height: 80vh; overflow-y: auto;
+}
+.modal h3 { font-size: 16px; margin-bottom: 16px; }
+.modal-actions { display: flex; gap: 8px; margin-top: 18px; justify-content: flex-end; }
+
+/* ═══ BADGES ═══ */
+.badge { display: inline-flex; padding: 2px 7px; border-radius: 10px; font-size: 10px; font-weight: 600; }
+.badge-green { background: var(--green-dim); color: var(--green); }
+.badge-red { background: var(--red-dim); color: var(--red); }
+.badge-amber { background: var(--amber-dim); color: var(--amber); }
+
+/* ═══ RESPONSIVE ═══ */
+@media (max-width: 768px) {
+  .app { grid-template-columns: 1fr; }
+  .sidebar { display: none; }
+  .main-area { padding: 16px; }
+}
+</style>
+</head>
+<body>
+
+<div class="app">
+  <!-- TOPBAR -->
+  <div class="topbar">
+    <div class="topbar-left">
+      <div class="topbar-logo"><span class="icon">⚡</span> StaticDB</div>
+      <div class="topbar-project" id="projectName" onclick="renameProject()">Untitled Project</div>
+    </div>
+    <div class="topbar-right">
+      <span class="topbar-stat" id="topStats"></span>
+      <button class="btn btn-ghost btn-sm" onclick="saveToLocalStorage()" title="Save">💾 Save</button>
+      <button class="btn btn-ghost btn-sm" onclick="exportProject()">📦 Project</button>
+    </div>
+  </div>
+
+  <!-- SIDEBAR -->
+  <div class="sidebar">
+    <div class="sb-section">
+      <div class="sb-label">Navigation</div>
+      <div class="sb-item active" data-pane="schema" onclick="showPane('schema')">
+        <span class="sb-icon">📐</span> Schema Designer
+      </div>
+      <div class="sb-item" data-pane="export" onclick="showPane('export')">
+        <span class="sb-icon">📤</span> Export Hub
+      </div>
+      <div class="sb-item" data-pane="import" onclick="showPane('import')">
+        <span class="sb-icon">📥</span> Import
+      </div>
+    </div>
+    <div class="sb-divider"></div>
+    <div class="sb-section">
+      <div class="sb-label">Collections</div>
+      <div id="sbCollections"></div>
+      <button class="sb-add" onclick="openNewCollectionModal()">+ Add Collection</button>
+    </div>
+    <div class="sb-divider"></div>
+    <div class="sb-section">
+      <div class="sb-label">Schema (JSON)</div>
+      <div class="sb-item" data-pane="json-schema" onclick="showPane('json-schema')">
+        <span class="sb-icon">{ }</span> Edit JSON
+      </div>
+    </div>
+  </div>
+
+  <!-- MAIN AREA -->
+  <div class="main-area">
+
+    <!-- ═══ PANE: SCHEMA DESIGNER ═══ -->
+    <div class="pane active" id="pane-schema">
+      <h2 style="font-size:18px;margin-bottom:4px">Schema Designer</h2>
+      <p style="color:var(--ink3);margin-bottom:20px;font-size:12px">Define your collections and fields. Each collection becomes a table you can populate with data.</p>
+
+      <div id="schemaCards"></div>
+
+      <button class="btn btn-accent" onclick="openNewCollectionModal()" style="margin-top:12px">+ New Collection</button>
+    </div>
+
+    <!-- ═══ PANE: COLLECTION DATA EDITOR ═══ -->
+    <div class="pane" id="pane-data">
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px;flex-wrap:wrap;gap:10px">
+        <div>
+          <h2 style="font-size:18px;display:flex;align-items:center;gap:8px" id="dataTitle">Collection</h2>
+          <p style="color:var(--ink3);font-size:11px;margin-top:2px" id="dataSubtitle"></p>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <input type="text" class="inp inp-sm" id="dataSearch" placeholder="🔍 Filter…" style="width:180px" oninput="filterDataTable()">
+          <button class="btn btn-accent btn-sm" id="addRecordBtn" onclick="addRecord()">+ Add Record</button>
+          <button class="btn btn-ghost btn-sm" onclick="importCsvToCollection()">📥 CSV</button>
+        </div>
+      </div>
+      <div id="dataAlert" class="alert"></div>
+      <div id="csvImportArea" style="display:none;margin-bottom:16px">
+        <div class="dropzone" id="csvDropzone">
+          <div class="dz-icon">📄</div>
+          <strong>Drop CSV here</strong> or click to select<br>
+          <span style="font-size:11px">Columns will be mapped to schema fields</span>
+          <input type="file" id="csvFileInput" accept=".csv,.tsv,.txt">
+        </div>
+      </div>
+      <div class="tw" style="max-height:65vh;overflow-y:auto">
+        <table class="dt" id="dataTable">
+          <thead id="dataHead"></thead>
+          <tbody id="dataBody"></tbody>
+        </table>
+      </div>
+      <div style="margin-top:10px;font-size:11px;color:var(--ink3)" id="dataCount"></div>
+    </div>
+
+    <!-- ═══ PANE: EXPORT HUB ═══ -->
+    <div class="pane" id="pane-export">
+      <h2 style="font-size:18px;margin-bottom:4px">Export Hub</h2>
+      <p style="color:var(--ink3);margin-bottom:20px;font-size:12px">Generate output files for your static hosting. All data + schema bundled or split per collection.</p>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:20px" id="exportStats"></div>
+
+      <div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:24px">
+        <button class="btn btn-accent" onclick="doExportBundle()" style="padding:9px 22px">📥 Download data.json</button>
+        <button class="btn btn-green" onclick="doExportSplit()">📦 Split files</button>
+        <button class="btn btn-ghost" onclick="doExportCsvAll()">⬇ All CSVs</button>
+      </div>
+
+      <div style="font-size:11px;font-weight:600;color:var(--ink3);text-transform:uppercase;letter-spacing:0.1em;margin-bottom:8px">Preview</div>
+      <div class="json-pre" id="exportPreview">Click export to generate preview…</div>
+
+      <!-- GitHub Push -->
+      <div class="gh-box">
+        <div class="card-title">🐙 Push to GitHub</div>
+        <div id="ghAlert" class="alert"></div>
+        <div class="row" style="margin-bottom:10px">
+          <div class="field" style="flex:1"><label>Token (PAT)</label><input type="password" class="inp inp-sm" id="ghToken" placeholder="ghp_xxx"></div>
+          <div class="field" style="flex:1"><label>Repository</label><input type="text" class="inp inp-sm" id="ghRepo" placeholder="owner/repo-name"></div>
+          <div class="field" style="width:100px"><label>Branch</label><input type="text" class="inp inp-sm" id="ghBranch" value="main"></div>
+          <div class="field" style="flex:1"><label>Path</label><input type="text" class="inp inp-sm" id="ghPath" value="data/data.json"></div>
+        </div>
+        <div style="display:flex;gap:8px;align-items:center">
+          <button class="btn btn-green" onclick="ghPush()" id="ghBtn">🚀 Push</button>
+          <button class="btn btn-ghost btn-sm" onclick="ghSave()">💾 Save settings</button>
+          <span style="font-size:10px;color:var(--ink3)">Credentials stored in localStorage only</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ═══ PANE: IMPORT ═══ -->
+    <div class="pane" id="pane-import">
+      <h2 style="font-size:18px;margin-bottom:4px">Import</h2>
+      <p style="color:var(--ink3);margin-bottom:20px;font-size:12px">Load an existing data.json or a full project export to continue editing.</p>
+      <div id="importAlert" class="alert"></div>
+      <div class="dropzone" id="importDropzone" onclick="document.getElementById('importFile').click()">
+        <div class="dz-icon">📄</div>
+        <strong>data.json</strong> or <strong>project.json</strong><br>
+        <span style="font-size:11px">Drop file or click to browse</span>
+        <input type="file" id="importFile" accept=".json">
+      </div>
+    </div>
+
+    <!-- ═══ PANE: JSON SCHEMA EDITOR ═══ -->
+    <div class="pane" id="pane-json-schema">
+      <h2 style="font-size:18px;margin-bottom:4px">Schema — JSON Editor</h2>
+      <p style="color:var(--ink3);margin-bottom:16px;font-size:12px">Power-user mode. Edit the raw schema definition. Changes apply when you click "Apply".</p>
+      <div id="jsonSchemaAlert" class="alert"></div>
+      <textarea class="inp" id="jsonSchemaEditor" style="min-height:400px;font-family:var(--mono);font-size:12px;line-height:1.5;tab-size:2"></textarea>
+      <div style="display:flex;gap:8px;margin-top:10px">
+        <button class="btn btn-accent" onclick="applyJsonSchema()">Apply Schema</button>
+        <button class="btn btn-ghost" onclick="refreshJsonSchema()">↻ Refresh from state</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<!-- MODAL: New Collection -->
+<div class="modal-overlay" id="modalNewColl">
+  <div class="modal">
+    <h3>New Collection</h3>
+    <div class="field"><label>Collection Name</label><input type="text" class="inp" id="newCollName" placeholder="e.g. items, products, levels"></div>
+    <p style="font-size:11px;color:var(--ink3);margin-top:-6px;margin-bottom:10px">Lowercase, no spaces. This becomes the key in your data.json.</p>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeModal('modalNewColl')">Cancel</button>
+      <button class="btn btn-accent" onclick="createCollection()">Create</button>
+    </div>
+  </div>
+</div>
+
+<!-- MODAL: Add Field -->
+<div class="modal-overlay" id="modalAddField">
+  <div class="modal">
+    <h3>Add Field</h3>
+    <div class="field"><label>Field Key</label><input type="text" class="inp" id="fieldKey" placeholder="e.g. name, damage, category"></div>
+    <div class="row" style="margin-bottom:0">
+      <div class="field" style="flex:1"><label>Type</label>
+        <select class="sel" id="fieldType" onchange="fieldTypeChanged()">
+          <option value="string">String</option>
+          <option value="number">Number</option>
+          <option value="boolean">Boolean</option>
+          <option value="enum">Enum</option>
+          <option value="array">Array</option>
+          <option value="ref">Reference</option>
+        </select>
+      </div>
+      <div class="field" style="width:80px"><label>Required</label>
+        <select class="sel" id="fieldReq"><option value="0">No</option><option value="1">Yes</option></select>
+      </div>
+    </div>
+    <div class="field" id="fieldEnumWrap" style="display:none"><label>Enum Values (comma-separated)</label><input type="text" class="inp" id="fieldEnumVals" placeholder="easy, medium, hard"></div>
+    <div class="field" id="fieldRefWrap" style="display:none"><label>Reference Collection</label><select class="sel" id="fieldRefColl"></select></div>
+    <div class="modal-actions">
+      <button class="btn btn-ghost" onclick="closeModal('modalAddField')">Cancel</button>
+      <button class="btn btn-accent" id="fieldSubmitBtn" onclick="submitField()">Add Field</button>
+    </div>
+  </div>
+</div>
+
+<!-- ═══════════════════════════════════════════════════════════ -->
+<script>
+// ═════════════════════════════════════════════════════════════
+//  STATE
+// ═════════════════════════════════════════════════════════════
+let P = {
+  name: 'Untitled Project',
+  version: '1.0.0',
+  collections: {}
+  // Each: { schema: { fields: [{ key, type, required, enumValues?, refCollection? }] }, records: [] }
+};
+let activeCollection = null;
+let editingFieldIdx = -1;
+let editingFieldColl = null;
+const LS_KEY = 'staticdb_project';
+const LS_GH = 'staticdb_gh';
+
+// ═════════════════════════════════════════════════════════════
+//  NAVIGATION
+// ═════════════════════════════════════════════════════════════
+function showPane(id) {
+  document.querySelectorAll('.pane').forEach(p => p.classList.remove('active'));
+  document.querySelectorAll('.sb-item').forEach(i => i.classList.remove('active'));
+  document.getElementById('pane-' + id)?.classList.add('active');
+  document.querySelector(`.sb-item[data-pane="${id}"]`)?.classList.add('active');
+  if (id === 'export') updateExportPane();
+  if (id === 'json-schema') refreshJsonSchema();
+}
+
+function showCollectionPane(name) {
+  activeCollection = name;
+  showPane('data');
+  document.querySelectorAll('.sb-item').forEach(i => i.classList.remove('active'));
+  document.querySelector(`.sb-item[data-coll="${name}"]`)?.classList.add('active');
+  renderDataEditor();
+}
+
+function openModal(id) { document.getElementById(id).classList.add('open'); }
+function closeModal(id) { document.getElementById(id).classList.remove('open'); }
+
+// ═════════════════════════════════════════════════════════════
+//  PROJECT
+// ═════════════════════════════════════════════════════════════
+function renameProject() {
+  const name = prompt('Project name:', P.name);
+  if (name) { P.name = name; document.getElementById('projectName').textContent = name; autoSave(); }
+}
+
+function exportProject() {
+  download('project.json', JSON.stringify(P, null, 2), 'application/json');
+}
+
+// ═════════════════════════════════════════════════════════════
+//  COLLECTIONS CRUD
+// ═════════════════════════════════════════════════════════════
+function openNewCollectionModal() {
+  document.getElementById('newCollName').value = '';
+  openModal('modalNewColl');
+  setTimeout(() => document.getElementById('newCollName').focus(), 100);
+}
+
+function createCollection() {
+  const raw = document.getElementById('newCollName').value.trim();
+  const name = raw.toLowerCase().replace(/[^a-z0-9_]/g, '_');
+  if (!name) return;
+  if (P.collections[name]) { alert('Collection "' + name + '" already exists'); return; }
+  P.collections[name] = { schema: { fields: [] }, records: [] };
+  closeModal('modalNewColl');
+  refreshSidebar();
+  renderSchemaCards();
+  showCollectionPane(name);
+  autoSave();
+}
+
+function deleteCollection(name) {
+  if (!confirm('Delete collection "' + name + '" and all its records?')) return;
+  delete P.collections[name];
+  if (activeCollection === name) { activeCollection = null; showPane('schema'); }
+  refreshSidebar();
+  renderSchemaCards();
+  autoSave();
+}
+
+function refreshSidebar() {
+  const el = document.getElementById('sbCollections');
+  const names = Object.keys(P.collections);
+  el.innerHTML = names.length ? names.map(n => {
+    const c = P.collections[n];
+    const active = activeCollection === n ? ' active' : '';
+    return `<div class="sb-item${active}" data-pane="data" data-coll="${n}" onclick="showCollectionPane('${n}')">
+      <span class="sb-icon">📋</span> ${n}
+      <span class="sb-count">${c.records.length}</span>
+    </div>`;
+  }).join('') : '<div style="padding:6px 10px;font-size:11px;color:var(--ink3)">No collections yet</div>';
+  updateTopStats();
+}
+
+function updateTopStats() {
+  const colls = Object.keys(P.collections).length;
+  const records = Object.values(P.collections).reduce((s, c) => s + c.records.length, 0);
+  document.getElementById('topStats').innerHTML = `<strong>${colls}</strong> collections · <strong>${records}</strong> records`;
+}
+
+// ═════════════════════════════════════════════════════════════
+//  SCHEMA DESIGNER (Visual)
+// ═════════════════════════════════════════════════════════════
+function renderSchemaCards() {
+  const el = document.getElementById('schemaCards');
+  const names = Object.keys(P.collections);
+  if (!names.length) {
+    el.innerHTML = '<div class="empty"><span class="icon">📐</span><strong>No collections defined</strong>Click "New Collection" to start designing your database schema.</div>';
+    return;
+  }
+  el.innerHTML = names.map(name => {
+    const coll = P.collections[name];
+    const fields = coll.schema.fields;
+    const fieldList = fields.length ? fields.map((f, i) => {
+      const meta = f.type === 'enum' ? (f.enumValues || []).join(', ') :
+                   f.type === 'ref' ? '→ ' + f.refCollection : '';
+      return `<div class="schema-field">
+        <span class="sf-grip">⠿</span>
+        <span class="sf-key">${f.key}</span>
+        <span class="sf-type ${f.type}">${f.type}</span>
+        ${f.required ? '<span class="sf-req">REQ</span>' : ''}
+        <span class="sf-meta">${meta}</span>
+        <div class="sf-actions">
+          <button class="btn btn-ghost btn-sm" onclick="editField('${name}',${i})" title="Edit">✏️</button>
+          <button class="btn btn-red btn-sm" onclick="removeField('${name}',${i})" title="Delete">✕</button>
+        </div>
+      </div>`;
+    }).join('') : '<div style="padding:12px;color:var(--ink3);font-size:12px">No fields defined yet.</div>';
+
+    return `<div class="card">
+      <div class="card-title">
+        📋 ${name}
+        <span class="badge badge-green" style="margin-left:auto">${coll.records.length} records</span>
+        <button class="btn btn-ghost btn-sm" onclick="showCollectionPane('${name}')">📊 Data</button>
+        <button class="btn btn-red btn-sm" onclick="deleteCollection('${name}')">🗑</button>
+      </div>
+      ${fieldList}
+      <button class="btn btn-ghost btn-sm" onclick="openAddFieldModal('${name}')" style="margin-top:8px">+ Add Field</button>
+    </div>`;
+  }).join('');
+}
+
+// ═════════════════════════════════════════════════════════════
+//  FIELD CRUD
+// ═════════════════════════════════════════════════════════════
+function openAddFieldModal(collName) {
+  editingFieldColl = collName;
+  editingFieldIdx = -1;
+  document.getElementById('fieldKey').value = '';
+  document.getElementById('fieldType').value = 'string';
+  document.getElementById('fieldReq').value = '0';
+  document.getElementById('fieldEnumVals').value = '';
+  document.getElementById('fieldSubmitBtn').textContent = 'Add Field';
+  fieldTypeChanged();
+  openModal('modalAddField');
+  populateRefSelect();
+  setTimeout(() => document.getElementById('fieldKey').focus(), 100);
+}
+
+function editField(collName, idx) {
+  editingFieldColl = collName;
+  editingFieldIdx = idx;
+  const f = P.collections[collName].schema.fields[idx];
+  document.getElementById('fieldKey').value = f.key;
+  document.getElementById('fieldType').value = f.type;
+  document.getElementById('fieldReq').value = f.required ? '1' : '0';
+  document.getElementById('fieldEnumVals').value = (f.enumValues || []).join(', ');
+  document.getElementById('fieldSubmitBtn').textContent = 'Save Changes';
+  fieldTypeChanged();
+  openModal('modalAddField');
+  populateRefSelect();
+  if (f.refCollection) document.getElementById('fieldRefColl').value = f.refCollection;
+}
+
+function submitField() {
+  const key = document.getElementById('fieldKey').value.trim().replace(/[^a-zA-Z0-9_]/g, '_');
+  if (!key) return;
+  const field = {
+    key,
+    type: document.getElementById('fieldType').value,
+    required: document.getElementById('fieldReq').value === '1',
+  };
+  if (field.type === 'enum') {
+    field.enumValues = document.getElementById('fieldEnumVals').value.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  if (field.type === 'ref') {
+    field.refCollection = document.getElementById('fieldRefColl').value;
+  }
+  const fields = P.collections[editingFieldColl].schema.fields;
+  if (editingFieldIdx >= 0) {
+    fields[editingFieldIdx] = field;
+  } else {
+    if (fields.some(f => f.key === key)) { alert('Field "' + key + '" already exists'); return; }
+    fields.push(field);
+  }
+  closeModal('modalAddField');
+  renderSchemaCards();
+  autoSave();
+}
+
+function removeField(collName, idx) {
+  P.collections[collName].schema.fields.splice(idx, 1);
+  renderSchemaCards();
+  autoSave();
+}
+
+function fieldTypeChanged() {
+  const type = document.getElementById('fieldType').value;
+  document.getElementById('fieldEnumWrap').style.display = type === 'enum' ? 'block' : 'none';
+  document.getElementById('fieldRefWrap').style.display = type === 'ref' ? 'block' : 'none';
+}
+
+function populateRefSelect() {
+  const sel = document.getElementById('fieldRefColl');
+  sel.innerHTML = Object.keys(P.collections).map(n => `<option value="${n}">${n}</option>`).join('');
+}
+
+// ═════════════════════════════════════════════════════════════
+//  DATA EDITOR
+// ═════════════════════════════════════════════════════════════
+function renderDataEditor() {
+  if (!activeCollection || !P.collections[activeCollection]) return;
+  const coll = P.collections[activeCollection];
+  const fields = coll.schema.fields;
+  const records = coll.records;
+
+  document.getElementById('dataTitle').textContent = activeCollection;
+  document.getElementById('dataSubtitle').textContent = fields.length + ' fields · ' + records.length + ' records';
+  document.getElementById('csvImportArea').style.display = 'none';
+
+  // Header
+  const head = document.getElementById('dataHead');
+  head.innerHTML = '<tr><th style="width:36px">#</th>' +
+    fields.map(f => `<th>${f.key} <span style="font-weight:400;opacity:.5">${f.type}</span></th>`).join('') +
+    '<th style="width:70px">Actions</th></tr>';
+
+  renderDataRows(records);
+}
+
+function renderDataRows(records) {
+  const coll = P.collections[activeCollection];
+  const fields = coll.schema.fields;
+  const tbody = document.getElementById('dataBody');
+
+  if (!records.length) {
+    tbody.innerHTML = `<tr><td colspan="${fields.length + 2}"><div class="empty"><span class="icon">📋</span><strong>No records</strong>Click "+ Add Record" to start.</div></td></tr>`;
+    document.getElementById('dataCount').textContent = '0 records';
+    return;
+  }
+
+  tbody.innerHTML = records.map((rec, ri) => {
+    const realIdx = coll.records.indexOf(rec);
+    const cells = fields.map(f => {
+      const val = rec[f.key];
+      return '<td>' + renderCell(val, f) + '</td>';
+    }).join('');
+    return `<tr><td class="mono">${ri + 1}</td>${cells}<td>
+      <button class="btn btn-ghost btn-sm" onclick="editRecord(${realIdx})">✏️</button>
+      <button class="btn btn-red btn-sm" onclick="deleteRecord(${realIdx})">✕</button>
+    </td></tr>`;
+  }).join('');
+
+  document.getElementById('dataCount').textContent = records.length + ' records';
+}
+
+function renderCell(val, field) {
+  if (val === undefined || val === null || val === '') return '<span style="color:var(--ink3)">—</span>';
+  if (field.type === 'boolean') return val ? '<span class="cell-bool-true">✓ true</span>' : '<span class="cell-bool-false">✗ false</span>';
+  if (field.type === 'array' && Array.isArray(val)) return val.map(v => `<span class="cell-tag">${v}</span>`).join('');
+  if (field.type === 'ref') return `<span class="cell-ref">${val}</span>`;
+  if (field.type === 'number') return `<span class="mono">${val}</span>`;
+  const s = String(val);
+  return s.length > 60 ? '<span title="' + s.replace(/"/g, '&quot;') + '">' + s.slice(0, 60) + '…</span>' : s;
+}
+
+function addRecord() {
+  if (!activeCollection) return;
+  const coll = P.collections[activeCollection];
+  const fields = coll.schema.fields;
+  const rec = { _id: genId() };
+  fields.forEach(f => {
+    if (f.type === 'string') rec[f.key] = '';
+    else if (f.type === 'number') rec[f.key] = 0;
+    else if (f.type === 'boolean') rec[f.key] = false;
+    else if (f.type === 'array') rec[f.key] = [];
+    else rec[f.key] = '';
+  });
+  coll.records.push(rec);
+  renderDataEditor();
+  refreshSidebar();
+  autoSave();
+  // Auto-open edit for the new record
+  editRecord(coll.records.length - 1);
+}
+
+function editRecord(idx) {
+  if (!activeCollection) return;
+  const coll = P.collections[activeCollection];
+  const rec = coll.records[idx];
+  const fields = coll.schema.fields;
+
+  const tbody = document.getElementById('dataBody');
+  const row = tbody.querySelectorAll('tr')[getVisibleIndex(idx)];
+  if (!row) return;
+
+  // Replace row with editable inputs
+  const cells = fields.map(f => {
+    const val = rec[f.key];
+    return '<td>' + renderEditCell(val, f, idx) + '</td>';
+  }).join('');
+
+  row.innerHTML = `<td class="mono">${idx + 1}</td>${cells}<td>
+    <button class="btn btn-accent btn-sm" onclick="saveRecord(${idx})">💾</button>
+    <button class="btn btn-ghost btn-sm" onclick="renderDataEditor()">✕</button>
+  </td>`;
+}
+
+function renderEditCell(val, field, recIdx) {
+  const id = `edit_${recIdx}_${field.key}`;
+  if (field.type === 'boolean') {
+    return `<select class="inline-inp" id="${id}"><option value="true" ${val ? 'selected' : ''}>true</option><option value="false" ${!val ? 'selected' : ''}>false</option></select>`;
+  }
+  if (field.type === 'enum') {
+    const opts = (field.enumValues || []).map(v => `<option value="${v}" ${v === val ? 'selected' : ''}>${v}</option>`).join('');
+    return `<select class="inline-inp" id="${id}"><option value="">—</option>${opts}</select>`;
+  }
+  if (field.type === 'ref') {
+    const refColl = P.collections[field.refCollection];
+    if (!refColl) return `<input class="inline-inp" id="${id}" value="${val || ''}">`;
+    const opts = refColl.records.map(r => {
+      const label = r._id + (r.name ? ' — ' + r.name : '');
+      return `<option value="${r._id}" ${r._id === val ? 'selected' : ''}>${label}</option>`;
+    }).join('');
+    return `<select class="inline-inp" id="${id}"><option value="">—</option>${opts}</select>`;
+  }
+  if (field.type === 'array') {
+    return `<input class="inline-inp" id="${id}" value="${Array.isArray(val) ? val.join(', ') : val || ''}" placeholder="item1, item2, …">`;
+  }
+  if (field.type === 'number') {
+    return `<input class="inline-inp" id="${id}" type="number" value="${val ?? ''}">`;
+  }
+  return `<input class="inline-inp" id="${id}" value="${String(val || '').replace(/"/g, '&quot;')}">`;
+}
+
+function saveRecord(idx) {
+  const coll = P.collections[activeCollection];
+  const rec = coll.records[idx];
+  const fields = coll.schema.fields;
+  fields.forEach(f => {
+    const el = document.getElementById(`edit_${idx}_${f.key}`);
+    if (!el) return;
+    if (f.type === 'boolean') rec[f.key] = el.value === 'true';
+    else if (f.type === 'number') rec[f.key] = parseFloat(el.value) || 0;
+    else if (f.type === 'array') rec[f.key] = el.value.split(',').map(s => s.trim()).filter(Boolean);
+    else rec[f.key] = el.value;
+  });
+  renderDataEditor();
+  autoSave();
+  showAlert('dataAlert', 'ok', '✓ Record saved');
+}
+
+function deleteRecord(idx) {
+  P.collections[activeCollection].records.splice(idx, 1);
+  renderDataEditor();
+  refreshSidebar();
+  autoSave();
+}
+
+function getVisibleIndex(realIdx) {
+  // For filtered views — simplified: assume no filter for now
+  return realIdx;
+}
+
+function filterDataTable() {
+  const q = document.getElementById('dataSearch').value.toLowerCase();
+  const coll = P.collections[activeCollection];
+  if (!q) { renderDataRows(coll.records); return; }
+  const fields = coll.schema.fields;
+  const filtered = coll.records.filter(rec =>
+    fields.some(f => {
+      const v = rec[f.key];
+      if (Array.isArray(v)) return v.some(x => String(x).toLowerCase().includes(q));
+      return String(v || '').toLowerCase().includes(q);
+    }) || (rec._id || '').toLowerCase().includes(q)
+  );
+  renderDataRows(filtered);
+}
+
+// CSV Import to collection
+function importCsvToCollection() {
+  const area = document.getElementById('csvImportArea');
+  area.style.display = area.style.display === 'none' ? 'block' : 'none';
+}
+
+function setupCsvDropzone() {
+  const zone = document.getElementById('csvDropzone');
+  const input = document.getElementById('csvFileInput');
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('over'); if (e.dataTransfer.files[0]) readCsvForCollection(e.dataTransfer.files[0]); });
+  zone.addEventListener('click', () => input.click());
+  input.addEventListener('change', () => { if (input.files[0]) readCsvForCollection(input.files[0]); });
+}
+
+function readCsvForCollection(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    const rows = parseCSV(e.target.result);
+    if (rows.length < 2) { showAlert('dataAlert', 'err', 'CSV too short'); return; }
+    const coll = P.collections[activeCollection];
+    const fields = coll.schema.fields;
+    const header = rows[0].map(h => h.trim().toLowerCase().replace(/[^a-z0-9_]/g, '_'));
+
+    // Map CSV columns to schema fields
+    let added = 0;
+    for (let i = 1; i < rows.length; i++) {
+      const csvRow = rows[i];
+      if (!csvRow.some(c => c.trim())) continue;
+      const rec = { _id: genId() };
+      fields.forEach(f => {
+        const colIdx = header.indexOf(f.key.toLowerCase());
+        if (colIdx === -1) { rec[f.key] = f.type === 'array' ? [] : f.type === 'number' ? 0 : f.type === 'boolean' ? false : ''; return; }
+        const raw = (csvRow[colIdx] || '').trim();
+        if (f.type === 'number') rec[f.key] = parseFloat(raw) || 0;
+        else if (f.type === 'boolean') rec[f.key] = ['true', '1', 'yes', 'ano'].includes(raw.toLowerCase());
+        else if (f.type === 'array') rec[f.key] = raw.split(',').map(s => s.trim()).filter(Boolean);
+        else rec[f.key] = raw;
+      });
+      coll.records.push(rec);
+      added++;
+    }
+    showAlert('dataAlert', 'ok', `✓ Imported ${added} records from CSV`);
+    document.getElementById('csvImportArea').style.display = 'none';
+    renderDataEditor();
+    refreshSidebar();
+    autoSave();
+  };
+  reader.readAsText(file);
+}
+
+// ═════════════════════════════════════════════════════════════
+//  CSV PARSING
+// ═════════════════════════════════════════════════════════════
+function parseCSV(text) {
+  const lines = text.trim().split('\n');
+  return lines.map(line => {
+    const row = []; let inQ = false, cell = '';
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (inQ) { if (ch === '"' && line[i+1] === '"') { cell += '"'; i++; } else if (ch === '"') inQ = false; else cell += ch; }
+      else { if (ch === '"') inQ = true; else if (ch === ',' || ch === '\t') { row.push(cell.trim()); cell = ''; } else cell += ch; }
+    }
+    row.push(cell.trim());
+    return row;
+  });
+}
+
+// ═════════════════════════════════════════════════════════════
+//  JSON SCHEMA EDITOR
+// ═════════════════════════════════════════════════════════════
+function refreshJsonSchema() {
+  const schema = {};
+  Object.entries(P.collections).forEach(([name, coll]) => {
+    schema[name] = { fields: coll.schema.fields };
+  });
+  document.getElementById('jsonSchemaEditor').value = JSON.stringify(schema, null, 2);
+}
+
+function applyJsonSchema() {
+  try {
+    const schema = JSON.parse(document.getElementById('jsonSchemaEditor').value);
+    Object.entries(schema).forEach(([name, def]) => {
+      if (!P.collections[name]) P.collections[name] = { schema: { fields: [] }, records: [] };
+      P.collections[name].schema.fields = def.fields || [];
+    });
+    renderSchemaCards();
+    refreshSidebar();
+    autoSave();
+    showAlert('jsonSchemaAlert', 'ok', '✓ Schema applied');
+  } catch (e) {
+    showAlert('jsonSchemaAlert', 'err', 'Invalid JSON: ' + e.message);
+  }
+}
+
+// ═════════════════════════════════════════════════════════════
+//  EXPORT
+// ═════════════════════════════════════════════════════════════
+function buildExportData() {
+  const data = { _meta: { version: P.version, exportedAt: new Date().toISOString(), project: P.name, collections: Object.keys(P.collections) } };
+  // Build schema summary
+  data._schema = {};
+  Object.entries(P.collections).forEach(([name, coll]) => {
+    data._schema[name] = coll.schema.fields;
+    // Records without _id for clean output
+    data[name] = coll.records.map(r => {
+      const clean = {};
+      coll.schema.fields.forEach(f => { clean[f.key] = r[f.key]; });
+      if (r._id) clean._id = r._id;
+      return clean;
+    });
+  });
+  // Checksum
+  const str = JSON.stringify(data);
+  let h = 0;
+  for (let i = 0; i < str.length; i++) { h = ((h << 5) - h) + str.charCodeAt(i); h |= 0; }
+  data._meta.checksum = 'h' + Math.abs(h).toString(36);
+  data._meta.sizeBytes = str.length;
+  return data;
+}
+
+function updateExportPane() {
+  const data = buildExportData();
+  const totalRecords = Object.values(P.collections).reduce((s, c) => s + c.records.length, 0);
+  document.getElementById('exportStats').innerHTML = `
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 18px;flex:1;min-width:120px">
+      <div style="font-size:24px;font-weight:700;font-family:var(--mono);color:var(--green)">${Object.keys(P.collections).length}</div>
+      <div style="font-size:10px;color:var(--ink3)">Collections</div>
+    </div>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 18px;flex:1;min-width:120px">
+      <div style="font-size:24px;font-weight:700;font-family:var(--mono);color:var(--accent)">${totalRecords}</div>
+      <div style="font-size:10px;color:var(--ink3)">Records</div>
+    </div>
+    <div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:12px 18px;flex:1;min-width:120px">
+      <div style="font-size:24px;font-weight:700;font-family:var(--mono);color:var(--amber)">${(data._meta.sizeBytes / 1024).toFixed(1)} KB</div>
+      <div style="font-size:10px;color:var(--ink3)">Size</div>
+    </div>`;
+
+  const raw = JSON.stringify(data, null, 2);
+  const preview = raw.length > 5000 ? raw.slice(0, 5000) + '\n\n… (' + (raw.length / 1024).toFixed(1) + ' KB total)' : raw;
+  document.getElementById('exportPreview').innerHTML = preview
+    .replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;')
+    .replace(/"([^"]+)":/g, '"<span class="jk">$1</span>":')
+    .replace(/: "([^"]*?)"/g, ': "<span class="js">$1</span>"')
+    .replace(/: (\d+\.?\d*)/g, ': <span class="jn">$1</span>');
+}
+
+function doExportBundle() {
+  const data = buildExportData();
+  download('data.json', JSON.stringify(data, null, 2), 'application/json');
+  updateExportPane();
+}
+
+function doExportSplit() {
+  const data = buildExportData();
+  download('_meta.json', JSON.stringify({ _meta: data._meta, _schema: data._schema }, null, 2), 'application/json');
+  Object.keys(P.collections).forEach(name => {
+    download(name + '.json', JSON.stringify(data[name], null, 2), 'application/json');
+  });
+}
+
+function doExportCsvAll() {
+  Object.entries(P.collections).forEach(([name, coll]) => {
+    const fields = coll.schema.fields;
+    const header = fields.map(f => f.key).join(',');
+    const rows = coll.records.map(rec =>
+      fields.map(f => {
+        const v = rec[f.key];
+        const s = Array.isArray(v) ? v.join(', ') : String(v ?? '');
+        return (s.includes(',') || s.includes('"') || s.includes('\n')) ? '"' + s.replace(/"/g, '""') + '"' : s;
+      }).join(',')
+    );
+    download(name + '.csv', header + '\n' + rows.join('\n'), 'text/csv');
+  });
+}
+
+// ═════════════════════════════════════════════════════════════
+//  IMPORT
+// ═════════════════════════════════════════════════════════════
+function setupImportDropzone() {
+  const zone = document.getElementById('importDropzone');
+  const input = document.getElementById('importFile');
+  zone.addEventListener('dragover', e => { e.preventDefault(); zone.classList.add('over'); });
+  zone.addEventListener('dragleave', () => zone.classList.remove('over'));
+  zone.addEventListener('drop', e => { e.preventDefault(); zone.classList.remove('over'); if (e.dataTransfer.files[0]) readImport(e.dataTransfer.files[0]); });
+  input.addEventListener('change', () => { if (input.files[0]) readImport(input.files[0]); });
+}
+
+function readImport(file) {
+  const reader = new FileReader();
+  reader.onload = e => {
+    try {
+      const data = JSON.parse(e.target.result);
+      if (data.collections) {
+        // Full project import
+        P = data;
+      } else if (data._meta && data._schema) {
+        // data.json import — reconstruct project
+        P.name = data._meta.project || 'Imported';
+        P.version = data._meta.version || '1.0.0';
+        P.collections = {};
+        Object.entries(data._schema).forEach(([name, fields]) => {
+          P.collections[name] = { schema: { fields: Array.isArray(fields) ? fields : fields.fields || [] }, records: data[name] || [] };
+        });
+      } else {
+        throw new Error('Unrecognized format. Expected project.json or data.json with _schema.');
+      }
+      document.getElementById('projectName').textContent = P.name;
+      refreshSidebar();
+      renderSchemaCards();
+      autoSave();
+      showAlert('importAlert', 'ok', `✓ Loaded "${P.name}" — ${Object.keys(P.collections).length} collections`);
+    } catch (err) {
+      showAlert('importAlert', 'err', 'Import error: ' + err.message);
+    }
+  };
+  reader.readAsText(file);
+}
+
+// ═════════════════════════════════════════════════════════════
+//  GITHUB PUSH
+// ═════════════════════════════════════════════════════════════
+async function ghPush() {
+  const token = document.getElementById('ghToken').value.trim();
+  const repo = document.getElementById('ghRepo').value.trim();
+  const branch = document.getElementById('ghBranch').value.trim() || 'main';
+  const path = document.getElementById('ghPath').value.trim() || 'data/data.json';
+  if (!token || !repo) { showAlert('ghAlert', 'err', 'Fill in token and repository'); return; }
+
+  const btn = document.getElementById('ghBtn');
+  btn.disabled = true; btn.textContent = '⏳ Pushing…';
+
+  const data = buildExportData();
+  const content = JSON.stringify(data, null, 2);
+  const [owner, repoName] = repo.split('/');
+
+  try {
+    const apiBase = `https://api.github.com/repos/${owner}/${repoName}/contents/${path}`;
+    let sha = null;
+    try {
+      const existing = await fetch(`${apiBase}?ref=${branch}`, { headers: { 'Authorization': `Bearer ${token}` } });
+      if (existing.ok) sha = (await existing.json()).sha;
+    } catch (e) {}
+
+    const res = await fetch(apiBase, {
+      method: 'PUT',
+      headers: { 'Authorization': `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        message: `staticdb: update ${path} — ${new Date().toISOString().slice(0, 16)}`,
+        content: btoa(unescape(encodeURIComponent(content))),
+        branch, ...(sha ? { sha } : {})
+      })
+    });
+
+    if (res.ok) showAlert('ghAlert', 'ok', `✓ Pushed to ${repo}/${path}`);
+    else { const err = await res.json(); showAlert('ghAlert', 'err', `GitHub: ${err.message || res.status}`); }
+  } catch (e) { showAlert('ghAlert', 'err', e.message); }
+
+  btn.disabled = false; btn.textContent = '🚀 Push';
+}
+
+function ghSave() {
+  localStorage.setItem(LS_GH, JSON.stringify({
+    repo: document.getElementById('ghRepo').value,
+    branch: document.getElementById('ghBranch').value,
+    path: document.getElementById('ghPath').value,
+    token: document.getElementById('ghToken').value,
+  }));
+  showAlert('ghAlert', 'ok', '✓ Settings saved');
+}
+
+function ghLoad() {
+  try {
+    const s = JSON.parse(localStorage.getItem(LS_GH) || '{}');
+    if (s.repo) document.getElementById('ghRepo').value = s.repo;
+    if (s.branch) document.getElementById('ghBranch').value = s.branch;
+    if (s.path) document.getElementById('ghPath').value = s.path;
+    if (s.token) document.getElementById('ghToken').value = s.token;
+  } catch (e) {}
+}
+
+// ═════════════════════════════════════════════════════════════
+//  PERSISTENCE (localStorage auto-save)
+// ═════════════════════════════════════════════════════════════
+function autoSave() {
+  try { localStorage.setItem(LS_KEY, JSON.stringify(P)); } catch (e) {}
+  updateTopStats();
+}
+
+function saveToLocalStorage() {
+  autoSave();
+  showAlert('importAlert', 'ok', '✓ Saved to browser storage');
+}
+
+function loadFromLocalStorage() {
+  try {
+    const saved = localStorage.getItem(LS_KEY);
+    if (saved) {
+      P = JSON.parse(saved);
+      document.getElementById('projectName').textContent = P.name;
+    }
+  } catch (e) {}
+}
+
+// ═════════════════════════════════════════════════════════════
+//  HELPERS
+// ═════════════════════════════════════════════════════════════
+function genId() { return '_' + Math.random().toString(36).slice(2, 10); }
+
+function download(name, content, type) {
+  const blob = new Blob([content], { type });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = name;
+  document.body.appendChild(a); a.click(); document.body.removeChild(a);
+  URL.revokeObjectURL(url);
+}
+
+function showAlert(id, type, msg) {
+  const el = document.getElementById(id);
+  if (!el) return;
+  el.className = 'alert alert-' + type + ' show';
+  el.textContent = msg;
+  setTimeout(() => el.classList.remove('show'), 4000);
+}
+
+// ═════════════════════════════════════════════════════════════
+//  INIT
+// ═════════════════════════════════════════════════════════════
+loadFromLocalStorage();
+ghLoad();
+refreshSidebar();
+renderSchemaCards();
+setupCsvDropzone();
+setupImportDropzone();
+</script>
+</body>
+</html>
