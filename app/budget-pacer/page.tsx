@@ -24,16 +24,21 @@
  * ----------------------------------------------------------------------------
  */
 
-import { useMemo, useRef, useState, useEffect, useCallback, Fragment, type CSSProperties } from 'react';
+import { useMemo, useRef, useState, useEffect, useCallback, Fragment, type CSSProperties, type ReactNode } from 'react';
 
 // ============================================================================
 // TYPES
 // ============================================================================
 
-interface RawRow {
+/**
+ * Two-file model, because Budget cannot share a Google Ads report/query with
+ * Search impr. share / Search lost IS (budget) — confirmed directly against
+ * Report Editor's own compatibility check. So budget comes from its own,
+ * unsegmented export and is joined onto the performance rows in the browser.
+ */
+interface PerfRow {
   campaign: string;
   status: string | null;
-  budget: number;
   date: string; // YYYY-MM-DD
   hour: number; // 0-23
   cost: number;
@@ -47,18 +52,39 @@ interface RawRow {
   ctr: number | null;
 }
 
+interface BudgetRow {
+  campaign: string;
+  budget: number;
+  status: string | null;
+}
+
+/** A performance row with its budget joined in — this is what everything
+ *  downstream of the merge step (pacing, summaries, tables) operates on. */
+interface RawRow extends PerfRow {
+  budget: number;
+}
+
 interface ParseIssue {
   type: 'missing-column' | 'skipped-row' | 'info';
   message: string;
 }
 
-interface ParseResult {
-  rows: RawRow[];
-  columnsFound: string[];
-  columnsMissing: string[];
+interface PerfParseResult {
+  rows: PerfRow[];
+  columnsFound: FieldKey[];
+  columnsMissing: FieldKey[];
   issues: ParseIssue[];
   minDate: string | null;
   maxDate: string | null;
+  totalDataRows: number;
+  skippedRows: number;
+}
+
+interface BudgetParseResult {
+  rows: BudgetRow[];
+  columnsFound: FieldKey[];
+  columnsMissing: FieldKey[];
+  issues: ParseIssue[];
   totalDataRows: number;
   skippedRows: number;
 }
@@ -161,8 +187,14 @@ const FIELD_MATCHERS: Record<FieldKey, string[]> = {
   ctr: ['ctr', 'proklikovost']
 };
 
-const REQUIRED_FIELDS: FieldKey[] = ['campaign', 'budget', 'cost', 'date', 'hour'];
-const RECOMMENDED_FIELDS: FieldKey[] = ['conversions', 'convValue', 'searchIS', 'searchLostIS'];
+// Performance file: Day + Hour segmented Campaign report. Budget deliberately
+// excluded — see the note on RawRow above.
+const PERF_REQUIRED: FieldKey[] = ['campaign', 'cost', 'date', 'hour'];
+const PERF_RECOMMENDED: FieldKey[] = ['conversions', 'convValue', 'searchIS', 'searchLostIS'];
+
+// Budget file: plain Campaigns table, no segments.
+const BUDGET_REQUIRED: FieldKey[] = ['campaign', 'budget'];
+const BUDGET_RECOMMENDED: FieldKey[] = ['status'];
 
 function matchColumn(header: string, field: FieldKey): boolean {
   const h = header.toLowerCase().trim();
@@ -178,7 +210,10 @@ function findColumnIndex(headers: string[], field: FieldKey): number {
 // ============================================================================
 
 /** Parses a Google Ads numeric cell, tolerant of EN (1,234.56) and CZ/SK/PL
- *  (1 234,56) formatting, "--" placeholders, and "%" suffixes. */
+ *  (1 234,56) formatting, "--" placeholders, "%" suffixes, and a leading or
+ *  trailing currency code/symbol baked into the cell (e.g. "CZK18.88",
+ *  "€12.50", "12.50 zł") — Google Ads exports Cost this way rather than as
+ *  a separate currency column. */
 function parseLocaleNumber(raw: string | undefined | null): number | null {
   if (raw === undefined || raw === null) return null;
   let s = raw.trim();
@@ -186,6 +221,14 @@ function parseLocaleNumber(raw: string | undefined | null): number | null {
 
   const isPercent = s.includes('%');
   s = s.replace(/%/g, '').trim();
+
+  const negative = s.startsWith('-');
+  if (negative) s = s.slice(1).trim();
+  // Strip a leading currency token (letters/symbols up to the first digit)
+  // and a trailing one (symbol/letters after the last digit), e.g.
+  // "CZK18.88" -> "18.88", "12.50 zł" -> "12.50", "€5" -> "5".
+  s = s.replace(/^[^\d\s]+\s?/u, '').replace(/\s?[^\d\s]+$/u, '').trim();
+
   // Strip normal + non-breaking spaces used as EU thousands separators.
   s = s.replace(/[\s\u00a0]/g, '');
 
@@ -211,7 +254,8 @@ function parseLocaleNumber(raw: string | undefined | null): number | null {
 
   const n = parseFloat(s);
   if (Number.isNaN(n)) return null;
-  return isPercent ? n / 100 : n;
+  const signed = negative ? -n : n;
+  return isPercent ? signed / 100 : signed;
 }
 
 /** Returns { value, approx } — approx=true for "< 10%" style low-volume cells. */
@@ -270,30 +314,36 @@ function splitCsvLine(line: string): string[] {
   return cells;
 }
 
-function parseCsv(text: string): ParseResult {
+/** Finds the header row: the first of the first 15 lines whose cells match
+ *  every field in `signatureFields`. Returns null if none found. */
+function findHeaderRow(lines: string[], signatureFields: FieldKey[]): { idx: number; cells: string[] } | null {
+  for (let i = 0; i < Math.min(lines.length, 15); i++) {
+    const cells = splitCsvLine(lines[i]).map((c) => c.trim());
+    const matchesAll = signatureFields.every((f) => cells.some((c) => matchColumn(c, f)));
+    if (matchesAll) return { idx: i, cells };
+  }
+  return null;
+}
+
+function buildColumnIndex(headers: string[]): Partial<Record<FieldKey, number>> {
+  const colIndex: Partial<Record<FieldKey, number>> = {};
+  (Object.keys(FIELD_MATCHERS) as FieldKey[]).forEach((field) => {
+    const idx = findColumnIndex(headers, field);
+    if (idx !== -1) colIndex[field] = idx;
+  });
+  return colIndex;
+}
+
+function parsePerformanceCsv(text: string): PerfParseResult {
   const issues: ParseIssue[] = [];
   const lines = text.split(/\r\n|\n|\r/).filter((l) => l.trim() !== '');
 
-  // Locate the header row: the first line whose cells match campaign + hour + cost.
-  let headerIdx = -1;
-  let headers: string[] = [];
-  for (let i = 0; i < Math.min(lines.length, 15); i++) {
-    const cells = splitCsvLine(lines[i]).map((c) => c.trim());
-    const hasCampaign = cells.some((c) => matchColumn(c, 'campaign'));
-    const hasHour = cells.some((c) => matchColumn(c, 'hour'));
-    const hasCost = cells.some((c) => matchColumn(c, 'cost'));
-    if (hasCampaign && hasHour && hasCost) {
-      headerIdx = i;
-      headers = cells;
-      break;
-    }
-  }
-
-  if (headerIdx === -1) {
+  const header = findHeaderRow(lines, ['campaign', 'hour', 'cost']);
+  if (!header) {
     return {
       rows: [],
       columnsFound: [],
-      columnsMissing: REQUIRED_FIELDS,
+      columnsMissing: PERF_REQUIRED,
       issues: [
         {
           type: 'missing-column',
@@ -307,44 +357,27 @@ function parseCsv(text: string): ParseResult {
       skippedRows: 0
     };
   }
+  const { idx: headerIdx, cells: headers } = header;
 
-  const colIndex: Partial<Record<FieldKey, number>> = {};
-  (Object.keys(FIELD_MATCHERS) as FieldKey[]).forEach((field) => {
-    const idx = findColumnIndex(headers, field);
-    if (idx !== -1) colIndex[field] = idx;
+  const colIndex = buildColumnIndex(headers);
+  const columnsFound = Object.keys(colIndex) as FieldKey[];
+  const columnsMissing = [...PERF_REQUIRED, ...PERF_RECOMMENDED].filter((f) => !columnsFound.includes(f));
+
+  PERF_REQUIRED.forEach((f) => {
+    if (colIndex[f] === undefined) issues.push({ type: 'missing-column', message: `Required column not found: ${f}` });
   });
-
-  const columnsFound = (Object.keys(colIndex) as FieldKey[]);
-  const columnsMissing = [...REQUIRED_FIELDS, ...RECOMMENDED_FIELDS].filter(
-    (f) => !columnsFound.includes(f)
-  );
-
-  REQUIRED_FIELDS.forEach((f) => {
-    if (colIndex[f] === undefined) {
-      issues.push({ type: 'missing-column', message: `Required column not found: ${f}` });
-    }
-  });
-  RECOMMENDED_FIELDS.forEach((f) => {
+  PERF_RECOMMENDED.forEach((f) => {
     if (colIndex[f] === undefined) {
       issues.push({ type: 'missing-column', message: `Optional column not found: ${f} (related metrics will show as "—")` });
     }
   });
 
-  const missingRequired = REQUIRED_FIELDS.some((f) => colIndex[f] === undefined);
+  const missingRequired = PERF_REQUIRED.some((f) => colIndex[f] === undefined);
   if (missingRequired) {
-    return {
-      rows: [],
-      columnsFound: columnsFound as string[],
-      columnsMissing,
-      issues,
-      minDate: null,
-      maxDate: null,
-      totalDataRows: 0,
-      skippedRows: 0
-    };
+    return { rows: [], columnsFound, columnsMissing, issues, minDate: null, maxDate: null, totalDataRows: 0, skippedRows: 0 };
   }
 
-  const rows: RawRow[] = [];
+  const rows: PerfRow[] = [];
   let skippedRows = 0;
   let minDate: string | null = null;
   let maxDate: string | null = null;
@@ -359,10 +392,9 @@ function parseCsv(text: string): ParseResult {
     const date = parseDate(cells[colIndex.date!]);
     const hourRaw = cells[colIndex.hour!]?.trim();
     const hour = hourRaw !== undefined ? parseInt(hourRaw, 10) : NaN;
-    const budget = parseLocaleNumber(cells[colIndex.budget!]);
     const cost = parseLocaleNumber(cells[colIndex.cost!]);
 
-    if (!campaign || !date || Number.isNaN(hour) || hour < 0 || hour > 23 || budget === null || cost === null) {
+    if (!campaign || !date || Number.isNaN(hour) || hour < 0 || hour > 23 || cost === null) {
       skippedRows++;
       continue;
     }
@@ -373,7 +405,6 @@ function parseCsv(text: string): ParseResult {
     rows.push({
       campaign,
       status: colIndex.status !== undefined ? cells[colIndex.status]?.trim() || null : null,
-      budget,
       date,
       hour,
       cost,
@@ -392,22 +423,100 @@ function parseCsv(text: string): ParseResult {
   }
 
   if (skippedRows > 0) {
-    issues.push({
-      type: 'skipped-row',
-      message: `${skippedRows} row(s) skipped — unparseable date, hour, budget or cost.`
+    issues.push({ type: 'skipped-row', message: `${skippedRows} row(s) skipped — unparseable date, hour or cost.` });
+  }
+
+  return { rows, columnsFound, columnsMissing, issues, minDate, maxDate, totalDataRows: rows.length, skippedRows };
+}
+
+/** Budget file: plain Campaigns table export, no segments — Campaign + Budget
+ *  (+ optionally Campaign status). */
+function parseBudgetCsv(text: string): BudgetParseResult {
+  const issues: ParseIssue[] = [];
+  const lines = text.split(/\r\n|\n|\r/).filter((l) => l.trim() !== '');
+
+  const header = findHeaderRow(lines, ['campaign', 'budget']);
+  if (!header) {
+    return {
+      rows: [],
+      columnsFound: [],
+      columnsMissing: BUDGET_REQUIRED,
+      issues: [{ type: 'missing-column', message: "Couldn't find a header row with Campaign and Budget together." }],
+      totalDataRows: 0,
+      skippedRows: 0
+    };
+  }
+  const { idx: headerIdx, cells: headers } = header;
+
+  const colIndex = buildColumnIndex(headers);
+  const columnsFound = Object.keys(colIndex) as FieldKey[];
+  const columnsMissing = [...BUDGET_REQUIRED, ...BUDGET_RECOMMENDED].filter((f) => !columnsFound.includes(f));
+
+  BUDGET_REQUIRED.forEach((f) => {
+    if (colIndex[f] === undefined) issues.push({ type: 'missing-column', message: `Required column not found: ${f}` });
+  });
+
+  const missingRequired = BUDGET_REQUIRED.some((f) => colIndex[f] === undefined);
+  if (missingRequired) {
+    return { rows: [], columnsFound, columnsMissing, issues, totalDataRows: 0, skippedRows: 0 };
+  }
+
+  const rows: BudgetRow[] = [];
+  let skippedRows = 0;
+
+  for (let i = headerIdx + 1; i < lines.length; i++) {
+    const line = lines[i].trim();
+    if (!line) continue;
+    if (/^total:?/i.test(line)) continue;
+
+    const cells = splitCsvLine(lines[i]);
+    const campaign = cells[colIndex.campaign!]?.trim();
+    const budget = parseLocaleNumber(cells[colIndex.budget!]);
+
+    if (!campaign || budget === null) {
+      skippedRows++;
+      continue;
+    }
+
+    rows.push({
+      campaign,
+      budget,
+      status: colIndex.status !== undefined ? cells[colIndex.status]?.trim() || null : null
     });
   }
 
-  return {
-    rows,
-    columnsFound: columnsFound as string[],
-    columnsMissing,
-    issues,
-    minDate,
-    maxDate,
-    totalDataRows: rows.length,
-    skippedRows
-  };
+  if (skippedRows > 0) {
+    issues.push({ type: 'skipped-row', message: `${skippedRows} row(s) skipped — unparseable budget.` });
+  }
+
+  return { rows, columnsFound, columnsMissing, issues, totalDataRows: rows.length, skippedRows };
+}
+
+interface MergeResult {
+  rows: RawRow[];
+  unmatchedCampaigns: string[]; // in performance file, no budget match
+}
+
+/** Joins performance rows to their budget by campaign name. Rows for
+ *  campaigns with no budget match are dropped (can't compute pacing without
+ *  a budget) and reported back so the UI can flag them. */
+function mergePerformanceWithBudget(perfRows: PerfRow[], budgetRows: BudgetRow[]): MergeResult {
+  const budgetMap = new Map<string, BudgetRow>();
+  budgetRows.forEach((b) => budgetMap.set(b.campaign, b));
+
+  const rows: RawRow[] = [];
+  const unmatched = new Set<string>();
+
+  perfRows.forEach((r) => {
+    const b = budgetMap.get(r.campaign);
+    if (!b) {
+      unmatched.add(r.campaign);
+      return;
+    }
+    rows.push({ ...r, budget: b.budget, status: r.status ?? b.status });
+  });
+
+  return { rows, unmatchedCampaigns: Array.from(unmatched) };
 }
 
 // ============================================================================
@@ -648,10 +757,13 @@ function DepletionChart({ summary }: { summary: CampaignSummary }) {
 // UI SUBCOMPONENTS
 // ============================================================================
 
-function UploadZone({ onFile, isDragging, setIsDragging }: {
+function UploadZone({ onFile, isDragging, setIsDragging, title, description, compact }: {
   onFile: (file: File) => void;
   isDragging: boolean;
   setIsDragging: (v: boolean) => void;
+  title: string;
+  description: ReactNode;
+  compact?: boolean;
 }) {
   const inputRef = useRef<HTMLInputElement>(null);
 
@@ -669,7 +781,7 @@ function UploadZone({ onFile, isDragging, setIsDragging }: {
       style={{
         border: `1px dashed ${isDragging ? COLORS.amber : COLORS.borderLight}`,
         borderRadius: 4,
-        padding: '48px 32px',
+        padding: compact ? '28px 24px' : '48px 32px',
         textAlign: 'center',
         cursor: 'pointer',
         backgroundColor: isDragging ? COLORS.bgPanelRaised : COLORS.bgPanel,
@@ -687,47 +799,52 @@ function UploadZone({ onFile, isDragging, setIsDragging }: {
           e.target.value = '';
         }}
       />
-      <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 8 }}>
-        Drop your Campaign report CSV here
+      <div style={{ fontFamily: FONT_DISPLAY, fontSize: compact ? 18 : 22, color: COLORS.textPrimary, marginBottom: 8 }}>
+        {title}
       </div>
       <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7, maxWidth: 520, margin: '0 auto' }}>
-        Export a <strong style={{ color: COLORS.amber }}>Campaign report</strong> segmented by{' '}
-        <strong style={{ color: COLORS.amber }}>Day</strong> and{' '}
-        <strong style={{ color: COLORS.amber }}>Hour of day</strong> together (one row per campaign / date / hour).
-        <br />
-        Required: Campaign, Budget, Cost. Recommended: Conversions, Conv. value, Search impr. share, Search lost IS (budget).
+        {description}
       </div>
-      <div style={{ marginTop: 20, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
+      <div style={{ marginTop: compact ? 12 : 20, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
         or click to browse
       </div>
     </div>
   );
 }
 
-function ValidationPanel({ result }: { result: ParseResult }) {
+interface GenericParseResult {
+  rows: unknown[];
+  issues: ParseIssue[];
+  totalDataRows: number;
+  skippedRows: number;
+  minDate?: string | null;
+  maxDate?: string | null;
+}
+
+function ValidationPanel({ result, skippedLabel }: { result: GenericParseResult; skippedLabel: string }) {
   const hasBlockingIssue = result.rows.length === 0;
   return (
     <div style={{
       border: `1px solid ${hasBlockingIssue ? COLORS.coralDim : COLORS.tealDim}`,
       borderRadius: 4,
-      padding: 20,
+      padding: 16,
       backgroundColor: COLORS.bgPanel,
       fontFamily: FONT_MONO,
-      fontSize: 13
+      fontSize: 12
     }}>
       {hasBlockingIssue ? (
-        <div style={{ color: COLORS.coral, marginBottom: 12, fontWeight: 600 }}>
+        <div style={{ color: COLORS.coral, marginBottom: 8, fontWeight: 600 }}>
           Import failed — no usable rows found.
         </div>
       ) : (
-        <div style={{ color: COLORS.teal, marginBottom: 12, fontWeight: 600 }}>
+        <div style={{ color: COLORS.teal, marginBottom: 8, fontWeight: 600 }}>
           Imported {result.totalDataRows.toLocaleString()} rows
           {result.minDate && result.maxDate ? ` · ${result.minDate} to ${result.maxDate}` : ''}
         </div>
       )}
       {result.skippedRows > 0 && (
-        <div style={{ color: COLORS.textSecondary, marginBottom: 8 }}>
-          {result.skippedRows} row(s) skipped (unparseable date/hour/budget/cost).
+        <div style={{ color: COLORS.textSecondary, marginBottom: 6 }}>
+          {result.skippedRows} row(s) skipped ({skippedLabel}).
         </div>
       )}
       {result.issues.filter((i) => i.type === 'missing-column').map((issue, i) => (
@@ -920,53 +1037,71 @@ const tdRight: CSSProperties = {
 // ============================================================================
 
 export default function BudgetPacerPage() {
-  const [isDragging, setIsDragging] = useState(false);
-  const [parseResult, setParseResult] = useState<ParseResult | null>(null);
+  const [perfDragging, setPerfDragging] = useState(false);
+  const [budgetDragging, setBudgetDragging] = useState(false);
+  const [perfResult, setPerfResult] = useState<PerfParseResult | null>(null);
+  const [budgetResult, setBudgetResult] = useState<BudgetParseResult | null>(null);
+  const [perfFileName, setPerfFileName] = useState<string | null>(null);
+  const [budgetFileName, setBudgetFileName] = useState<string | null>(null);
+
   const [period, setPeriod] = useState<Period>(7);
   const [expandedCampaign, setExpandedCampaign] = useState<string | null>(null);
   const [view, setView] = useState<'capped' | 'underspending'>('capped');
-  const [fileName, setFileName] = useState<string | null>(null);
 
-  const handleFile = useCallback((file: File) => {
-    setFileName(file.name);
+  const handlePerfFile = useCallback((file: File) => {
+    setPerfFileName(file.name);
     const reader = new FileReader();
     reader.onload = (e) => {
-      const text = e.target?.result as string;
-      const result = parseCsv(text);
-      setParseResult(result);
+      setPerfResult(parsePerformanceCsv(e.target?.result as string));
       setExpandedCampaign(null);
     };
     reader.readAsText(file);
   }, []);
 
+  const handleBudgetFile = useCallback((file: File) => {
+    setBudgetFileName(file.name);
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      setBudgetResult(parseBudgetCsv(e.target?.result as string));
+      setExpandedCampaign(null);
+    };
+    reader.readAsText(file);
+  }, []);
+
+  // Merge the two files as soon as both are loaded.
+  const merged = useMemo<MergeResult | null>(() => {
+    if (!perfResult?.rows.length || !budgetResult?.rows.length) return null;
+    return mergePerformanceWithBudget(perfResult.rows, budgetResult.rows);
+  }, [perfResult, budgetResult]);
+
   const availablePeriods = useMemo(() => {
     const out: Record<Period, boolean> = { 1: false, 3: false, 7: false, 14: false, 30: false };
-    if (!parseResult?.minDate || !parseResult?.maxDate) return out;
+    if (!perfResult?.minDate || !perfResult?.maxDate) return out;
     const coverageDays =
-      Math.round((new Date(parseResult.maxDate).getTime() - new Date(parseResult.minDate).getTime()) / 86400000) + 1;
+      Math.round((new Date(perfResult.maxDate).getTime() - new Date(perfResult.minDate).getTime()) / 86400000) + 1;
     PERIODS.forEach((p) => {
       out[p] = coverageDays >= p;
     });
     return out;
-  }, [parseResult]);
+  }, [perfResult]);
 
   useEffect(() => {
-    if (!parseResult) return;
+    if (!perfResult) return;
     if (!availablePeriods[period]) {
       const fallback = [...PERIODS].reverse().find((p) => availablePeriods[p]);
       if (fallback) setPeriod(fallback);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [parseResult, availablePeriods]);
+  }, [perfResult, availablePeriods]);
 
   const summaries = useMemo(() => {
-    if (!parseResult?.rows.length || !parseResult.maxDate) return [];
-    const periodDates = datesForPeriod(parseResult.maxDate, period);
-    const campaigns = Array.from(new Set(parseResult.rows.map((r) => r.campaign)));
+    if (!merged?.rows.length || !perfResult?.maxDate) return [];
+    const periodDates = datesForPeriod(perfResult.maxDate, period);
+    const campaigns = Array.from(new Set(merged.rows.map((r) => r.campaign)));
     return campaigns
-      .map((c) => buildCampaignSummary(c, parseResult.rows.filter((r) => r.campaign === c), periodDates))
+      .map((c) => buildCampaignSummary(c, merged.rows.filter((r) => r.campaign === c), periodDates))
       .filter((s) => s.daysInPeriod > 0);
-  }, [parseResult, period]);
+  }, [merged, perfResult, period]);
 
   const cappedSummaries = useMemo(
     () => [...summaries.filter((s) => s.daysCapped > 0)].sort((a, b) => b.daysCapped - a.daysCapped || b.budgetUsagePct - a.budgetUsagePct),
@@ -992,10 +1127,12 @@ export default function BudgetPacerPage() {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `budget-pacer-${period}d-${parseResult?.maxDate ?? 'export'}.csv`;
+    a.download = `budget-pacer-${period}d-${perfResult?.maxDate ?? 'export'}.csv`;
     a.click();
     URL.revokeObjectURL(url);
-  }, [summaries, period, parseResult]);
+  }, [summaries, period, perfResult]);
+
+  const bothUploaded = !!perfResult && !!budgetResult;
 
   return (
     <div style={{ minHeight: '100vh', backgroundColor: COLORS.bg, color: COLORS.textPrimary, padding: '48px 32px' }}>
@@ -1008,40 +1145,111 @@ export default function BudgetPacerPage() {
             Where the budget runs out, and when
           </h1>
           <p style={{ fontFamily: FONT_MONO, fontSize: 14, color: COLORS.textSecondary, marginTop: 10, maxWidth: 640, lineHeight: 1.6 }}>
-            Upload a Day + Hour of day segmented Campaign report. See exactly which campaigns hit their daily cap,
-            what hour it happened, and how much budget would have captured the lost impressions.
+            Two files, because Google Ads won't let Budget sit in the same report as Search impr. share / Search
+            lost IS — see below for exactly what to export.
           </p>
         </header>
 
-        {!parseResult && (
-          <UploadZone onFile={handleFile} isDragging={isDragging} setIsDragging={setIsDragging} />
+        {!bothUploaded && (
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 20, alignItems: 'start' }}>
+            <div>
+              {!perfResult ? (
+                <UploadZone
+                  onFile={handlePerfFile}
+                  isDragging={perfDragging}
+                  setIsDragging={setPerfDragging}
+                  title="1 · Performance file"
+                  description={
+                    <>
+                      Report editor → Table → Row: <strong style={{ color: COLORS.amber }}>Campaign</strong>,{' '}
+                      <strong style={{ color: COLORS.amber }}>Day</strong>,{' '}
+                      <strong style={{ color: COLORS.amber }}>Hour of the day</strong>.
+                      <br />
+                      Columns: Cost, Conversions, Conv. value, Search impr. share, Search lost IS (budget).
+                      <br />
+                      <strong style={{ color: COLORS.coral }}>Leave Budget out</strong> of this report.
+                    </>
+                  }
+                />
+              ) : (
+                <div>
+                  <div style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted, marginBottom: 10 }}>
+                    {perfFileName}
+                  </div>
+                  <ValidationPanel result={perfResult} skippedLabel="unparseable date/hour/cost" />
+                </div>
+              )}
+            </div>
+
+            <div>
+              {!budgetResult ? (
+                <UploadZone
+                  onFile={handleBudgetFile}
+                  isDragging={budgetDragging}
+                  setIsDragging={setBudgetDragging}
+                  title="2 · Budget file"
+                  description={
+                    <>
+                      Report editor → Table → Row: <strong style={{ color: COLORS.amber }}>Campaign</strong> only.
+                      <br />
+                      Columns: Budget (+ Campaign status, optional). No segments.
+                    </>
+                  }
+                />
+              ) : (
+                <div>
+                  <div style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted, marginBottom: 10 }}>
+                    {budgetFileName}
+                  </div>
+                  <ValidationPanel result={budgetResult} skippedLabel="unparseable budget" />
+                </div>
+              )}
+            </div>
+          </div>
         )}
 
-        {parseResult && (
+        {bothUploaded && (
           <>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
               <div style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
-                {fileName}
+                {perfFileName} + {budgetFileName}
               </div>
               <div style={{ display: 'flex', gap: 12 }}>
                 <button onClick={exportCsv} style={secondaryButton}>Export summary CSV</button>
-                <button onClick={() => { setParseResult(null); setFileName(null); }} style={secondaryButton}>
-                  Upload another file
+                <button
+                  onClick={() => {
+                    setPerfResult(null);
+                    setBudgetResult(null);
+                    setPerfFileName(null);
+                    setBudgetFileName(null);
+                  }}
+                  style={secondaryButton}
+                >
+                  Upload new files
                 </button>
               </div>
             </div>
 
-            <ValidationPanel result={parseResult} />
+            {merged && merged.unmatchedCampaigns.length > 0 && (
+              <div style={{
+                border: `1px solid ${COLORS.coralDim}`, borderRadius: 4, padding: 14, marginBottom: 20,
+                backgroundColor: COLORS.bgPanel, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary
+              }}>
+                <strong style={{ color: COLORS.coral }}>{merged.unmatchedCampaigns.length} campaign(s)</strong> in
+                the performance file have no matching row in the budget file (name mismatch, or missing from the
+                budget export) and were left out of the analysis below: {merged.unmatchedCampaigns.slice(0, 6).join(', ')}
+                {merged.unmatchedCampaigns.length > 6 ? `, +${merged.unmatchedCampaigns.length - 6} more` : ''}.
+              </div>
+            )}
 
-            {parseResult.rows.length > 0 && (
+            {merged && merged.rows.length > 0 && perfResult.maxDate && (
               <>
-                <div style={{ height: 28 }} />
                 <PeriodTabs
                   available={availablePeriods}
                   active={period}
                   onChange={setPeriod}
-                  maxDate={parseResult.maxDate}
-                  minDate={parseResult.minDate}
+                  maxDate={perfResult.maxDate}
+                  minDate={perfResult.minDate}
                 />
 
                 {summaries.length === 0 ? (
