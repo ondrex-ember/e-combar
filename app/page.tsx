@@ -37,6 +37,11 @@ const TOOLS = [
     description: 'Day-by-day campaign diagnostics. Finds exactly why you\'re losing money \u2014 collapsing CVR, auction inflation, shrinking baskets. No excuses.',
     icon: '\u{1F4C9}', color: '#ef4444', accent: '#f87171', tag: 'HOUSE SPECIAL', strength: 'Double', href: '/yoy-analyzer',
   },
+  {
+    id: 'seasonality-planner', name: 'Season Spritz', subtitle: 'Seasonality Planner',
+    description: 'Map holidays, school breaks, and e-commerce moments against your Google Ads performance. Spot the peaks before they pour.',
+    icon: '\u{1F4C5}', color: '#84cc16', accent: '#bef264', tag: 'SEASONAL', strength: 'Sparkling', href: '/seasonality-planner',
+  },
 ]
 
 // ═══════════════════════════════════════════════════════════
