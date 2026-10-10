@@ -47,6 +47,11 @@ const TOOLS = [
     description: 'Your marketing watchdog for the whole team. Timeline, monthly calendar, workflow Kanban and platform matrix — never miss a holiday, deadline or unfinished creative.',
     icon: '\u{1F5D3}\uFE0F', color: '#d946ef', accent: '#f0abfc', tag: 'PLANNER', strength: 'Chilled', href: 'https://planner.e-combar.com/',
   },
+  {
+    id: 'performance-dashboard', name: 'Dashboard Daiquiri', subtitle: 'PPC & GA4 Performance Dashboard',
+    description: 'Combine Google Ads, Meta Ads, and GA4 CSV exports in one performance view. Track cost, revenue, PNO/COS, ROAS, and CR with a breakdown by campaign type.',
+    icon: '\u{1F4CA}', color: '#3b82f6', accent: '#60a5fa', tag: 'PERFORMANCE', strength: 'Shaken', href: '/performance-dashboard',
+  },
 ]
 
 // ═══════════════════════════════════════════════════════════
