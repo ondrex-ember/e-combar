@@ -43,9 +43,9 @@ const TOOLS = [
     icon: '\u{1F4C5}', color: '#84cc16', accent: '#bef264', tag: 'SEASONAL', strength: 'Sparkling', href: '/seasonality-planner',
   },
   {
-    id: 'creative-planner', name: 'Calendar Cosmopolitan', subtitle: 'Calendar & Creative Planning',
-    description: 'Your marketing watchdog for the whole team. Timeline, monthly calendar, workflow Kanban and platform matrix — never miss a holiday, deadline or unfinished creative.',
-    icon: '\u{1F5D3}\uFE0F', color: '#d946ef', accent: '#f0abfc', tag: 'PLANNER', strength: 'Chilled', href: 'https://planner.e-combar.com/',
+    id: 'performance-dashboard', name: 'Metric Manhattan', subtitle: 'PPC & GA4 Performance Dashboard',
+    description: 'Upload Google Ads, Meta Ads, and GA4 CSV exports. Reconcile spend, revenue, conversion rate, and campaign performance in one client-side report.',
+    icon: '\u{1F4CA}', color: '#2563eb', accent: '#60a5fa', tag: 'DATA POUR', strength: 'Full-bodied', href: '/performance-dashboard',
   },
 ]
 
@@ -407,10 +407,8 @@ function ToolCard({ tool, index, isHovered, onHover, onLeave }: {
     return () => clearTimeout(timer)
   }, [index])
 
-  const Wrapper = (tool.href.startsWith('http') ? 'a' : Link) as any
-
   return (
-    <Wrapper href={tool.href} {...(tool.href.startsWith('http') ? { target: '_blank', rel: 'noopener noreferrer' } : {})} onMouseEnter={onHover} onMouseLeave={onLeave} className="block group relative"
+    <Link href={tool.href} onMouseEnter={onHover} onMouseLeave={onLeave} className="block group relative"
       style={{
         opacity: entered ? 1 : 0,
         transform: entered ? 'translateY(0) scale(1)' : 'translateY(30px) scale(0.95)',
@@ -457,7 +455,7 @@ function ToolCard({ tool, index, isHovered, onHover, onLeave }: {
           }} />
         </div>
       </div>
-    </Wrapper>
+    </Link>
   )
 }
 
