@@ -1,14 +1,17 @@
 'use client'
 
 import { ChangeEvent, Dispatch, SetStateAction, useMemo, useState } from 'react'
+import * as XLSX from 'xlsx'
 
 type Lang = 'cz' | 'en'
 type FileKind = 'gads' | 'meta' | 'ga4'
 type Status = 'ACTIVE' | 'PAUSED' | 'REMOVED' | 'COMPLETED' | string
+type Mismatch = 'no-tracking' | 'no-spend' | null
 interface CsvRow { [key: string]: string }
 interface Campaign {
   source: string; name: string; type: string; status: Status | null
   cost: number; clicks: number; impressions: number; ga4Sessions: number; ga4Orders: number; ga4Revenue: number
+  mismatch?: Mismatch
 }
 interface Breakdown { type: string; cost: number; clicks: number; sessions: number; orders: number; revenue: number; cr: number; pno: number | null; roas: number | null; aov: number | null }
 interface FileState { rows: CsvRow[]; name: string }
@@ -27,43 +30,237 @@ const aliases: Record<string, string[]> = {
   status: ['campaign status','doručování kampaně','delivery','stav kampaně'],
 }
 const copy = {
-  cz: { subtitle:'Automatizovaný přehled: Google Ads, Meta Ads & Google Analytics 4', upload:'Import CSV Souborů', uploadSub:'Funguje i při nahrání jednoho souboru (podpora CZ & EN CSV exportů).', generate:'Vygenerovat Report', cost:'Celkové Náklady', revenue:'Tržby (GA4)', orders:'Klíčové události / Transakce', traffic:'Návštěvy / Kliknutí', all:'Celkový CR (All Traffic)', paid:'CPC Kanály Celkem (Paid CR)', gads:'Google Ads CR', meta:'Meta Ads CR', organic:'Organické a Ostatní CR', sources:'Srovnání Nákladů a Tržeb dle Zdrojů', types:'Rozložení Tržeb dle Typu Kampaně', breakdown:'Výkon dle Typu Kampaně', campaigns:'Detailní Výpis Kampaní', filter:'Zobrazit jen aktivní kampaně nebo kampaně s útratou v období (Google Ads & Meta)' },
-  en: { subtitle:'Automated Overview: Google Ads, Meta Ads & Google Analytics 4', upload:'Import CSV Files', uploadSub:'Works even with a single file upload (Supports EN & CZ CSV exports).', generate:'Generate Report', cost:'Total Cost', revenue:'Revenue (GA4)', orders:'Key Events / Transactions', traffic:'Sessions / Clicks', all:'Total CR (All Traffic)', paid:'Paid Channels Total (Paid CR)', gads:'Google Ads CR', meta:'Meta Ads CR', organic:'Organic & Other CR', sources:'Cost & Revenue Comparison by Source', types:'Revenue Share by Campaign Type', breakdown:'Performance by Campaign Type', campaigns:'Detailed Campaign Breakdown', filter:'Show only active campaigns or campaigns with spend in period (Google Ads & Meta)' },
+  cz: { subtitle:'Automatizovaný přehled: Google Ads, Meta Ads & Google Analytics 4', upload:'Import CSV / XLSX Souborů', uploadSub:'Funguje i při nahrání jednoho souboru (podpora CZ & EN exportů, CSV i XLSX).', generate:'Vygenerovat Report', cost:'Celkové Náklady', revenue:'Tržby (GA4)', orders:'Klíčové události / Transakce', traffic:'Návštěvy / Kliknutí', all:'Celkový CR (All Traffic)', paid:'CPC Kanály Celkem (Paid CR)', gads:'Google Ads CR', meta:'Meta Ads CR', organic:'Organické a Ostatní CR', sources:'Srovnání Nákladů a Tržeb dle Zdrojů', types:'Rozložení Tržeb dle Typu Kampaně', breakdown:'Výkon dle Typu Kampaně', campaigns:'Detailní Výpis Kampaní', filter:'Zobrazit jen aktivní kampaně nebo kampaně s útratou v období (Google Ads & Meta)', helpToggle:'Co a jak přesně importovat?', helpGadsDesc:'Export z Google Ads: přehled kampaní. Nutné sloupce (CZ i EN):', helpMetaDesc:'Export z Ads Manageru (Kampaně → sloupce → Přizpůsobit). Podporuje CSV i XLSX. Nutné sloupce:', helpMetaWarn:'Pozor: po přejmenování kampaně v Ads Manageru zkontrolujte UTM tag v URL reklamy — jinak se útrata a GA4 data rozejdou podle jména (dashboard na to upozorní ⚠).', helpGa4Desc:'Explore s dimenzí „Kampaň relace" (lze i s „Relace – zdroj/médium" navíc). Nutné sloupce:', costLabel:'Náklady', revLabel:'Tržby' },
+  en: { subtitle:'Automated Overview: Google Ads, Meta Ads & Google Analytics 4', upload:'Import CSV / XLSX Files', uploadSub:'Works even with a single file upload (Supports EN & CZ exports, CSV and XLSX).', generate:'Generate Report', cost:'Total Cost', revenue:'Revenue (GA4)', orders:'Key Events / Transactions', traffic:'Sessions / Clicks', all:'Total CR (All Traffic)', paid:'Paid Channels Total (Paid CR)', gads:'Google Ads CR', meta:'Meta Ads CR', organic:'Organic & Other CR', sources:'Cost & Revenue Comparison by Source', types:'Revenue Share by Campaign Type', breakdown:'Performance by Campaign Type', campaigns:'Detailed Campaign Breakdown', filter:'Show only active campaigns or campaigns with spend in period (Google Ads & Meta)', helpToggle:'What exactly should I import?', helpGadsDesc:'Google Ads export: campaign overview. Required columns (CZ or EN):', helpMetaDesc:'Ads Manager export (Campaigns → Columns → Customize). Supports CSV and XLSX. Required columns:', helpMetaWarn:"Heads up: after renaming a campaign in Ads Manager, check the ad's URL UTM tag — otherwise spend and GA4 data will drift apart by name (the dashboard flags this with ⚠).", helpGa4Desc:'Explore report with the "Session campaign" dimension (optionally plus "Session source/medium"). Required columns:', costLabel:'Cost', revLabel:'Revenue' },
 }
 
-function parseNum(value: string | undefined): number { if (!value) return 0; const clean = value.toString().replace(/\s/g, '').replace(/,/g, '.').replace(/[^0-9.-]/g, ''); return Number.parseFloat(clean) || 0 }
-function getValue(row: CsvRow, key: string): string { const wanted = aliases[key] ?? []; const found = Object.keys(row).find(col => wanted.some(alias => col.trim().toLowerCase() === alias)); return found ? row[found] ?? '' : '' }
+// Robustní parsování čísel napříč formáty exportů. Google Ads CSV používá čárku
+// jako oddělovač TISÍCŮ u celočíselných metrik (např. "2,777" kliknutí = 2777,
+// zatímco Cost zůstává "19411.83" s tečkou) — naivní "čárka vždy = desetinná
+// tečka" to dřív dělilo ~1000x.
+function parseNum(value: string | undefined): number {
+  if (!value) return 0
+  let str = value.toString().trim().replace(/\s| /g, '').replace(/[^0-9.,-]/g, '')
+  if (!str) return 0
+  const hasComma = str.includes(','), hasDot = str.includes('.')
+  if (hasComma && hasDot) {
+    const lastComma = str.lastIndexOf(','), lastDot = str.lastIndexOf('.')
+    str = lastComma > lastDot ? str.replace(/\./g, '').replace(',', '.') : str.replace(/,/g, '')
+  } else if (hasComma) {
+    str = /^-?\d{1,3}(,\d{3})+$/.test(str) ? str.replace(/,/g, '') : str.replace(',', '.')
+  }
+  const n = Number.parseFloat(str)
+  return Number.isNaN(n) ? 0 : n
+}
+
+// Diakritice-tolerantní normalizace názvu sloupce, ať se nerozsype na "Kampaň" vs
+// "Kampane" vs mezery navíc.
+function normalizeHeader(str: string): string {
+  return str.toString().trim().toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/\s+/g, ' ')
+}
+const ALL_ALIASES_NORMALIZED = new Set(Object.values(aliases).flat().map(normalizeHeader))
+
+function getValue(row: CsvRow, key: string): string {
+  const wanted = (aliases[key] ?? []).map(normalizeHeader)
+  const found = Object.keys(row).find(col => wanted.includes(normalizeHeader(col)))
+  if (found) return row[found] ?? ''
+  // Poslední záchrana jen pro název kampaně — bez něj nejde řádek vůbec spárovat.
+  if (key === 'campaign') {
+    const fallback = Object.keys(row).find(col => { const n = normalizeHeader(col); return n.includes('kampan') || n.includes('campaign') })
+    if (fallback) return row[fallback] ?? ''
+  }
+  return ''
+}
+
+function splitCsvLineLoose(line: string, delimiter: string): string[] {
+  const out: string[] = []; let cell = ''; let quote = false
+  for (const char of line) {
+    if (char === '"') quote = !quote
+    else if (char === delimiter && !quote) { out.push(cell); cell = '' }
+    else cell += char
+  }
+  out.push(cell)
+  return out
+}
+
+function scoreHeaderLine(line: string, delimiter: string): number {
+  return splitCsvLineLoose(line, delimiter).reduce((score, cell) => score + (ALL_ALIASES_NORMALIZED.has(normalizeHeader(cell)) ? 1 : 0), 0)
+}
+
+// Skóruje kandidátní řádky podle počtu buněk odpovídajících známému aliasu
+// sloupce — robustnější než hledání prvního výskytu klíčového slova, které
+// selže, pokud se stejné slovo náhodou objeví v datovém řádku (např. "Kampaň"
+// v názvu testovací kampaně).
+function detectHeaderIndex(lines: string[], delimiter: string): number {
+  const limit = Math.min(lines.length, 20)
+  let bestIdx = 0, bestScore = -1
+  for (let i = 0; i < limit; i++) { const sc = scoreHeaderLine(lines[i], delimiter); if (sc > bestScore) { bestScore = sc; bestIdx = i } }
+  if (bestScore > 0) return bestIdx
+  const fallback = lines.slice(0, limit).findIndex(line => /kampaň|kampaně|campaign|channel|zdroj/i.test(line) && /[,;\t]/.test(line))
+  return fallback >= 0 ? fallback : 0
+}
+
 function parseCsv(text: string): CsvRow[] {
   const lines = text.split(/\r?\n/).filter(line => line.trim() && !line.trim().startsWith('#'))
-  const headerIndex = Math.max(0, lines.slice(0, 15).findIndex(line => /kampaň|kampaně|campaign|channel|zdroj/i.test(line) && /[,;\t]/.test(line)))
+  if (!lines.length) return []
+  const delimiter = ([',', ';', '\t'] as string[]).sort((a, b) => (lines[0].split(b).length - lines[0].split(a).length))[0]
+  const headerIndex = detectHeaderIndex(lines, delimiter)
   const valid = lines.slice(headerIndex).filter(line => !/^(total|celkem|součet):/i.test(line.trim()))
   if (!valid.length) return []
-  const delimiter = [',',';','\t'].sort((a,b) => (valid[0].split(b).length - valid[0].split(a).length))[0]
-  const split = (line: string): string[] => { const out: string[] = []; let cell = ''; let quote = false; for (const char of line) { if (char === '"') quote = !quote; else if (char === delimiter && !quote) { out.push(cell.trim().replace(/^"|"$/g, '')); cell = '' } else cell += char } out.push(cell.trim().replace(/^"|"$/g, '')); return out }
-  const headers = split(valid[0]); return valid.slice(1).map(line => { const cells = split(line); return headers.reduce<CsvRow>((row, header, index) => { row[header] = cells[index] ?? ''; return row }, {}) })
+  const trim = (cells: string[]) => cells.map(c => c.trim().replace(/^"|"$/g, ''))
+  const headers = trim(splitCsvLineLoose(valid[0], delimiter))
+  return valid.slice(1).map(line => { const cells = trim(splitCsvLineLoose(line, delimiter)); return headers.reduce<CsvRow>((row, header, index) => { row[header] = cells[index] ?? ''; return row }, {}) })
 }
+
+// Převod XLSX listu na CSV text přes SheetJS — zachová jednotnou pipeline
+// (detekce hlavičky, aliasy) pro CSV i XLSX bez duplikace logiky.
+function parseXlsx(data: ArrayBuffer): CsvRow[] {
+  const wb = XLSX.read(data, { type: 'array' })
+  const sheet = wb.Sheets[wb.SheetNames[0]]
+  const csvText = XLSX.utils.sheet_to_csv(sheet, { blankrows: false })
+  return parseCsv(csvText)
+}
+
 function status(raw: string): Status | null { const s = raw.trim().toLowerCase(); if (!s) return null; if (['enabled','active','aktivní','aktivni'].includes(s)) return 'ACTIVE'; if (['paused','inactive','pozastaveno','pozastavená','neaktivní'].includes(s)) return 'PAUSED'; if (['removed','odstraněno','odstraněná','smazáno'].includes(s)) return 'REMOVED'; if (['completed','dokončeno','dokončená','ukončeno'].includes(s)) return 'COMPLETED'; return s.toUpperCase() }
 function categorize(source: string, name: string): { source: string; type: string } { const lower = name.trim().toLowerCase(); if (!lower) return { source:'Ostatní', type:'GA4 - Ostatní kampaně' }; if (lower === '(organic)' || lower.includes('organic')) return { source:'Organika', type:'GA4 - Organic Search' }; if (lower === '(direct)' || lower.includes('direct')) return { source:'Přímé', type:'GA4 - Direct Traffic' }; if (lower === '(referral)' || lower.includes('referral')) return { source:'Referral', type:'GA4 - Referral' }; if (lower === '(not set)' || lower === '(none)' || lower === 'not set') return { source:'Ostatní', type:'GA4 - Not set' }; if (source === 'Google Ads' || /d-sea|d-sho|pmax|gads|google/.test(lower)) { if (/d-sea|sea|search|vyhled/.test(lower)) return { source:'Google Ads', type:'Google - Search' }; if (/pmax|performance max|d-sho|sho|shopping|pla/.test(lower)) return { source:'Google Ads', type:'Google - PMax & Shopping' }; if (/display|obsah/.test(lower)) return { source:'Google Ads', type:'Google - Display' }; return { source:'Google Ads', type:'Google - Search' } } if (source === 'Meta' || /rmk|akv|meta|fb|ig/.test(lower)) { if (/rmk|retargeting|remarketing|hot/.test(lower)) return { source:'Meta', type:'Meta - Remarketing (RMK)' }; if (/akv|prospecting|cold|akvizice/.test(lower)) return { source:'Meta', type:'Meta - Acquisition (AKV)' }; return { source:'Meta', type:'Meta - Sales / General' } } return { source:'Ostatní', type:'GA4 - Other Campaigns' } }
 function money(value: number, lang: Lang): string { return new Intl.NumberFormat(lang === 'cz' ? 'cs-CZ' : 'en-US', { style:'currency', currency:'CZK', maximumFractionDigits:0 }).format(value) }
 function number(value: number, lang: Lang): string { return new Intl.NumberFormat(lang === 'cz' ? 'cs-CZ' : 'en-US', { maximumFractionDigits:0 }).format(value) }
+function sumSource(source: string, key: 'cost', rows: Campaign[]): number { return rows.filter(c=>c.source===source).reduce((n,c)=>n+c[key],0) }
+
+// Útrata bez tracking dat nemusí být jen "0 session" — reálně se projevuje i
+// jako prakticky nulová konverze kliknutí na sessions (např. 6 606 kliknutí →
+// 1 session). Práh 5 % session/click poměru + minimální objem kliknutí (aby se
+// nechytaly malé kampaně s přirozeně šumivým poměrem).
+function hasTrackingGap(c: Campaign): boolean {
+  if (c.cost <= 0) return false
+  if (c.clicks >= 20) return c.ga4Sessions / c.clicks < 0.05
+  return c.ga4Sessions === 0
+}
+function mismatchNoTrackingText(lang: Lang, n: number, amount: string): string {
+  return lang === 'cz'
+    ? `${n} kampaní utratilo celkem ${amount}, ale GA4 u nich eviduje ~0 návštěv — pravděpodobně chybí/je rozbitý tracking (UTM, consent mode, přesměrování).`
+    : `${n} campaign(s) spent a total of ${amount} but show ~0 GA4 sessions — likely missing/broken tracking (UTM, consent mode, redirect).`
+}
+function mismatchNoSpendText(lang: Lang, n: number, amount: string): string {
+  return lang === 'cz'
+    ? `${n} kampaní má v GA4 návštěvy nebo tržby (${amount}), ale v aktuálním cost exportu neexistují — nejčastěji po přejmenování kampaně, kdy se UTM tag v reklamě neaktualizoval.`
+    : `${n} campaign(s) have GA4 sessions or revenue (${amount}) but don't exist in the current cost export — usually after a campaign rename where the ad's UTM tag wasn't updated.`
+}
+
+const donutColors = ['#2563eb','#38bdf8','#059669','#10b981','#f59e0b','#8b5cf6','#ec4899','#64748b','#f43f5e','#14b8a6']
 
 function SortButton({ label, active, dir, onClick }: { label: string; active: boolean; dir: 'asc'|'desc'; onClick: () => void }) { return <button className="sort" onClick={onClick}>{label}{active ? ` ${dir === 'desc' ? '▼' : '▲'}` : ''}</button> }
-function Donut({ values }: { values: number[] }) { const total = values.reduce((a,b) => a+b, 0); let cursor = 0; return <svg viewBox="0 0 100 100" className="donut" role="img" aria-label="Revenue by campaign type">{values.map((value, i) => { const pct = total ? value / total : 0; const start = cursor; cursor += pct; const large = pct > .5 ? 1 : 0; const a = 2 * Math.PI * start - Math.PI / 2; const b = 2 * Math.PI * cursor - Math.PI / 2; const x1 = 50 + 38 * Math.cos(a); const y1 = 50 + 38 * Math.sin(a); const x2 = 50 + 38 * Math.cos(b); const y2 = 50 + 38 * Math.sin(b); return <path key={i} d={`M 50 50 L ${x1} ${y1} A 38 38 0 ${large} 1 ${x2} ${y2} Z`} fill={['#2563eb','#38bdf8','#059669','#10b981','#f59e0b','#8b5cf6','#ec4899','#64748b'][i % 8]} /> })}<circle cx="50" cy="50" r="23" fill="#fff" /></svg> }
-function Bars({ labels, values }: { labels: string[]; values: number[] }) { const max = Math.max(...values, 1); return <div className="bars">{values.map((value, i) => <div className="bar-row" key={labels[i]}><span title={labels[i]}>{labels[i]}</span><div><i style={{ width:`${Math.max(2, value / max * 100)}%`, background:['#4285f4','#0666fe','#10b981','#8b5cf6','#f59e0b','#64748b'][i % 6] }} /></div><b>{money(value, 'cz')}</b></div>)}</div> }
+
+function Donut({ labels, values }: { labels: string[]; values: number[] }) {
+  const total = values.reduce((a,b) => a+b, 0); let cursor = 0
+  return <svg viewBox="0 0 100 100" className="donut" role="img" aria-label="Revenue by campaign type">{values.map((value, i) => { const pct = total ? value / total : 0; const start = cursor; cursor += pct; const large = pct > .5 ? 1 : 0; const a = 2 * Math.PI * start - Math.PI / 2; const b = 2 * Math.PI * cursor - Math.PI / 2; const x1 = 50 + 38 * Math.cos(a); const y1 = 50 + 38 * Math.sin(a); const x2 = 50 + 38 * Math.cos(b); const y2 = 50 + 38 * Math.sin(b); return <path key={labels[i]} d={`M 50 50 L ${x1} ${y1} A 38 38 0 ${large} 1 ${x2} ${y2} Z`} fill={donutColors[i % donutColors.length]}><title>{`${labels[i]}: ${(pct*100).toFixed(1)}%`}</title></path> })}<circle cx="50" cy="50" r="23" fill="#fff" /></svg>
+}
+
+// Dvě protilehlé mini-lišty (Náklady / Tržby) na zdroj — původní verze míchala
+// `ga4Revenue || c.cost` do jednoho čísla, takže Google Ads/Meta ukazovaly
+// tržby, ne útratu.
+function Bars({ labels, costs, revenues, lang }: { labels: string[]; costs: number[]; revenues: number[]; lang: Lang }) {
+  const max = Math.max(...costs, ...revenues, 1)
+  return <div className="bars">{labels.map((label, i) => <div className="bar-group" key={label}>
+    <span title={label}>{label}</span>
+    <div className="bar-pair">
+      <div className="bar-line"><i className="cost" style={{ width:`${Math.max(2, costs[i] / max * 100)}%` }} /><b>{money(costs[i], lang)}</b></div>
+      <div className="bar-line"><i className="revenue" style={{ width:`${Math.max(2, revenues[i] / max * 100)}%` }} /><b>{money(revenues[i], lang)}</b></div>
+    </div>
+  </div>)}</div>
+}
 
 export default function PerformanceDashboard() {
   const [lang, setLang] = useState<Lang>('cz'); const t = copy[lang]
-  const [files, setFiles] = useState<Record<FileKind, FileState>>({ gads:{rows:[],name:''}, meta:{rows:[],name:''}, ga4:{rows:[],name:''} }); const [showReport, setShowReport] = useState(false); const [activeOnly, setActiveOnly] = useState(true)
+  const [files, setFiles] = useState<Record<FileKind, FileState>>({ gads:{rows:[],name:''}, meta:{rows:[],name:''}, ga4:{rows:[],name:''} }); const [showReport, setShowReport] = useState(false); const [activeOnly, setActiveOnly] = useState(true); const [showHelp, setShowHelp] = useState(false)
   const [breakdownSort, setBreakdownSort] = useState<SortState<BreakdownKey>>({ key:null, dir:'desc' }); const [campaignSort, setCampaignSort] = useState<SortState<CampaignKey>>({ key:null, dir:'desc' })
-  const onFile = (kind: FileKind) => (event: ChangeEvent<HTMLInputElement>) => { const file = event.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => { const text = typeof reader.result === 'string' ? reader.result : ''; setFiles(prev => ({ ...prev, [kind]: { rows:parseCsv(text), name:file.name } })) }; reader.readAsText(file, 'UTF-8') }
+
+  const onFile = (kind: FileKind) => (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0]; if (!file) return
+    const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+    const reader = new FileReader()
+    if (ext === 'xlsx' || ext === 'xls') {
+      reader.onload = () => {
+        try {
+          const rows = parseXlsx(reader.result as ArrayBuffer)
+          setFiles(prev => ({ ...prev, [kind]: { rows, name: file.name } }))
+        } catch (err) {
+          window.alert((lang === 'cz' ? 'Chyba při čtení XLSX souboru: ' : 'Error reading XLSX file: ') + (err instanceof Error ? err.message : String(err)))
+        }
+      }
+      reader.readAsArrayBuffer(file)
+    } else {
+      reader.onload = () => { const text = typeof reader.result === 'string' ? reader.result : ''; setFiles(prev => ({ ...prev, [kind]: { rows:parseCsv(text), name:file.name } })) }
+      reader.readAsText(file, 'UTF-8')
+    }
+  }
+
   const campaigns = useMemo<Campaign[]>(() => { const out: Campaign[] = []; (['gads','meta'] as const).forEach(kind => files[kind].rows.forEach(row => { const name = getValue(row,'campaign'); if (!name || name.startsWith('Total:')) return; const source = kind === 'gads' ? 'Google Ads' : 'Meta'; const cat = categorize(source,name); out.push({ source:cat.source,name:name.trim(),type:cat.type,status:status(getValue(row,'status')),cost:parseNum(getValue(row,'cost')),clicks:parseNum(getValue(row,'clicks')),impressions:parseNum(getValue(row,'impressions')),ga4Sessions:0,ga4Orders:0,ga4Revenue:0 }) })); files.ga4.rows.forEach(row => { const name = getValue(row,'campaign'); if (!name) return; const match = out.find(c => c.name.toLowerCase() === name.trim().toLowerCase()); if (match) { match.ga4Sessions += parseNum(getValue(row,'sessions')); match.ga4Orders += parseNum(getValue(row,'events')); match.ga4Revenue += parseNum(getValue(row,'revenue')) } else { const cat = categorize('',name); out.push({ source:cat.source,name:name.trim(),type:cat.type,status:null,cost:0,clicks:0,impressions:0,ga4Sessions:parseNum(getValue(row,'sessions')),ga4Orders:parseNum(getValue(row,'events')),ga4Revenue:parseNum(getValue(row,'revenue')) }) } }); return out }, [files])
-  const filtered = useMemo(() => activeOnly ? campaigns.filter(c => c.source !== 'Google Ads' && c.source !== 'Meta' || c.status === 'ACTIVE' || c.cost > 0) : campaigns, [campaigns, activeOnly])
-  const kpi = useMemo(() => { const sum = (key: keyof Campaign) => filtered.reduce((n,c) => n + (typeof c[key] === 'number' ? c[key] as number : 0),0); const cost=sum('cost'), revenue=sum('ga4Revenue'), orders=sum('ga4Orders'), sessions=sum('ga4Sessions'), clicks=sum('clicks'); const by=(source:string,key:'ga4Sessions'|'ga4Orders')=>filtered.filter(c=>c.source===source).reduce((n,c)=>n+c[key],0); const cr=(o:number,s:number)=>s ? o/s*100 : 0; return { cost, revenue, orders, sessions, clicks, gadsCost:sumSource('Google Ads','cost',filtered), metaCost:sumSource('Meta','cost',filtered), pno:revenue&&cost?cost/revenue*100:null, roas:cost?revenue/cost:null, aov:orders?revenue/orders:0, cpc:clicks?cost/clicks:0, crAll:cr(orders,sessions), crPaid:cr(by('Google Ads','ga4Orders')+by('Meta','ga4Orders'),by('Google Ads','ga4Sessions')+by('Meta','ga4Sessions')), crGads:cr(by('Google Ads','ga4Orders'),by('Google Ads','ga4Sessions')), crMeta:cr(by('Meta','ga4Orders'),by('Meta','ga4Sessions')), crOrganic:cr(filtered.filter(c=>!['Google Ads','Meta'].includes(c.source)).reduce((n,c)=>n+c.ga4Orders,0),filtered.filter(c=>!['Google Ads','Meta'].includes(c.source)).reduce((n,c)=>n+c.ga4Sessions,0)) } }, [filtered])
-  const breakdown = useMemo<Breakdown[]>(() => { const map = new Map<string, Breakdown>(); filtered.forEach(c => { const row = map.get(c.type) ?? { type:c.type,cost:0,clicks:0,sessions:0,orders:0,revenue:0,cr:0,pno:null,roas:null,aov:null }; row.cost+=c.cost; row.clicks+=c.clicks; row.sessions+=c.ga4Sessions; row.orders+=c.ga4Orders; row.revenue+=c.ga4Revenue; map.set(c.type,row) }); return [...map.values()].map(row => ({...row, cr:row.sessions?row.orders/row.sessions*100:0,pno:row.revenue&&row.cost?row.cost/row.revenue*100:null,roas:row.cost?row.revenue/row.cost:null,aov:row.orders?row.revenue/row.orders:null})) }, [filtered])
+
+  // Skrýt jen opravdu prázdné řádky (žádná útrata ani GA4 aktivita) — kampaň
+  // s GA4 tržbami/sessions zůstává viditelná i bez útraty, protože to může být
+  // reálný signál nesouladu (přejmenování, špatný tracking), ne jen pauznutá
+  // kampaň bez dat.
+  const filtered = useMemo(() => {
+    if (!activeOnly) return campaigns
+    return campaigns.filter(c => {
+      const isPaid = c.source === 'Google Ads' || c.source === 'Meta'
+      if (!isPaid) return true
+      const hasActivity = c.cost > 0 || c.ga4Sessions > 0 || c.ga4Revenue > 0
+      return c.status === 'ACTIVE' || hasActivity
+    })
+  }, [campaigns, activeOnly])
+
+  // Označí kampaně, kde útrata a GA4 data neodpovídají stejnému jménu —
+  // nejčastější příčiny: chybějící/rozbitý tracking (útrata bez GA4 dat), nebo
+  // přejmenování kampaně v ads systému bez aktualizace UTM tagu v URL reklamy.
+  const withMismatch = useMemo<Campaign[]>(() => filtered.map(c => {
+    const isPaid = c.source === 'Google Ads' || c.source === 'Meta'
+    if (!isPaid) return c
+    if (hasTrackingGap(c)) return { ...c, mismatch: 'no-tracking' }
+    if (c.status === null && (c.ga4Sessions > 0 || c.ga4Revenue > 0)) return { ...c, mismatch: 'no-spend' }
+    return c
+  }), [filtered])
+
+  const mismatchSummary = useMemo(() => ({
+    noTracking: withMismatch.filter(c => c.mismatch === 'no-tracking'),
+    noSpend: withMismatch.filter(c => c.mismatch === 'no-spend'),
+  }), [withMismatch])
+
+  const kpi = useMemo(() => {
+    const sum = (key: keyof Campaign) => withMismatch.reduce((n,c) => n + (typeof c[key] === 'number' ? c[key] as number : 0),0)
+    const cost=sum('cost'), revenue=sum('ga4Revenue'), orders=sum('ga4Orders'), sessions=sum('ga4Sessions'), clicks=sum('clicks')
+    const by = (pred: (c: Campaign) => boolean) => ({
+      orders: withMismatch.filter(pred).reduce((n,c) => n+c.ga4Orders, 0),
+      sessions: withMismatch.filter(pred).reduce((n,c) => n+c.ga4Sessions, 0),
+    })
+    const cr = (o:number,s:number) => s ? o/s*100 : 0
+    const all = { orders, sessions }
+    const paid = by(c => c.source === 'Google Ads' || c.source === 'Meta')
+    const gads = by(c => c.source === 'Google Ads')
+    const meta = by(c => c.source === 'Meta')
+    const organic = by(c => c.source !== 'Google Ads' && c.source !== 'Meta')
+    return {
+      cost, revenue, orders, sessions, clicks,
+      gadsCost: sumSource('Google Ads','cost',withMismatch), metaCost: sumSource('Meta','cost',withMismatch),
+      pno: revenue&&cost ? cost/revenue*100 : null, roas: cost ? revenue/cost : null,
+      aov: orders ? revenue/orders : 0, cpc: clicks ? cost/clicks : 0,
+      crAll: cr(all.orders, all.sessions), all,
+      crPaid: cr(paid.orders, paid.sessions), paid,
+      crGads: cr(gads.orders, gads.sessions), gads,
+      crMeta: cr(meta.orders, meta.sessions), meta,
+      crOrganic: cr(organic.orders, organic.sessions), organic,
+    }
+  }, [withMismatch])
+
+  const breakdown = useMemo<Breakdown[]>(() => { const map = new Map<string, Breakdown>(); withMismatch.forEach(c => { const row = map.get(c.type) ?? { type:c.type,cost:0,clicks:0,sessions:0,orders:0,revenue:0,cr:0,pno:null,roas:null,aov:null }; row.cost+=c.cost; row.clicks+=c.clicks; row.sessions+=c.ga4Sessions; row.orders+=c.ga4Orders; row.revenue+=c.ga4Revenue; map.set(c.type,row) }); return [...map.values()].map(row => ({...row, cr:row.sessions?row.orders/row.sessions*100:0,pno:row.revenue&&row.cost?row.cost/row.revenue*100:null,roas:row.cost?row.revenue/row.cost:null,aov:row.orders?row.revenue/row.orders:null})) }, [withMismatch])
+
   const sorted = <T extends object, K extends Extract<keyof T, string>>(rows: T[], state: SortState<K>): T[] => state.key ? [...rows].sort((a,b) => { const av=a[state.key as K], bv=b[state.key as K]; if (av === bv) return 0; if (av == null) return 1; if (bv == null) return -1; const result = typeof av === 'string' ? av.localeCompare(String(bv),'cs') : Number(av)-Number(bv); return state.dir === 'asc' ? result : -result }) : rows
-  const displayBreakdown = sorted(breakdown, breakdownSort); const displayCampaigns = sorted(filtered, campaignSort)
+  const displayBreakdown = sorted(breakdown, breakdownSort); const displayCampaigns = sorted(withMismatch, campaignSort)
   const sortBy = <T extends string>(set: Dispatch<SetStateAction<SortState<T>>>, key: T) => set(prev => ({ key, dir:prev.key===key && prev.dir==='desc' ? 'asc' : 'desc' }))
   const uploadKinds: Array<[FileKind,string,string]> = [['gads','Google Ads','📊'],['meta','Meta Ads','📣'],['ga4','Google Analytics 4','📈']]
-  return <main className="pd-shell"><div className="pd-container"><header className="pd-header"><div><h1>PPC &amp; GA4 Performance Dashboard</h1><p>{t.subtitle}</p></div><div className="lang"><button className={lang==='cz'?'active':''} onClick={() => setLang('cz')}>CZ</button><button className={lang==='en'?'active':''} onClick={() => setLang('en')}>EN</button></div></header><section className="upload card"><h2>{t.upload}</h2><p>{t.uploadSub}</p><div className="upload-grid">{uploadKinds.map(([kind,label,icon]) => <label className={`drop ${files[kind].name?'loaded':''}`} key={kind}><span className="icon">{icon}</span><strong>{label}</strong><small>{files[kind].name || 'Přetáhněte soubor / Drag & drop file'}</small><input type="file" accept=".csv,text/csv" onChange={onFile(kind)} /></label>)}</div><button className="primary" onClick={() => { if (!campaigns.length) { window.alert(lang==='cz'?'Nahrajte prosím alespoň jeden CSV soubor.':'Please upload at least one CSV file.'); return } setShowReport(true) }}>{t.generate}</button></section>{showReport && <><section className="metric-grid">{[[t.cost,money(kpi.cost,lang),`Google: ${money(kpi.gadsCost,lang)} | Meta: ${money(kpi.metaCost,lang)}`],[t.revenue,money(kpi.revenue,lang),`PNO / COS: ${kpi.pno==null?'-':kpi.pno.toFixed(2)+'%'} | ROAS: ${kpi.roas==null?'-':kpi.roas.toFixed(2)+'x'}`],[t.orders,number(kpi.orders,lang),`AOV: ${money(kpi.aov,lang)}`],[t.traffic,number(kpi.sessions||kpi.clicks,lang),`Avg CPC: ${kpi.cpc?money(kpi.cpc,lang):'-'} | CR: ${kpi.sessions?((kpi.orders/kpi.sessions)*100).toFixed(2):'0'}%`]].map(([title,value,sub]) => <article className="metric card" key={title}><span>{title}</span><strong>{value}</strong><small>{sub}</small></article>)}</section><label className="filter"><input type="checkbox" checked={activeOnly} onChange={e=>setActiveOnly(e.target.checked)} />{t.filter}</label><section className="metric-grid cr-grid">{[[t.all,kpi.crAll,'#2563eb'],[t.paid,kpi.crPaid,'#10b981'],[t.gads,kpi.crGads,'#4285f4'],[t.meta,kpi.crMeta,'#0666fe'],[t.organic,kpi.crOrganic,'#e37400']].map(([title,value,color]) => <article className="metric card" key={title}><span>{title}</span><strong style={{color:String(color)}}>{Number(value).toFixed(2)} %</strong><small>{number(title===t.all?kpi.orders:kpi.orders,lang)} / {number(title===t.all?kpi.sessions:kpi.sessions,lang)}</small></article>)}</section><section className="dashboard-grid"><article className="card chart-card"><h2>{t.sources}</h2><Bars labels={[...new Set(filtered.map(c=>c.source))]} values={[...new Set(filtered.map(c=>c.source))].map(source=>filtered.filter(c=>c.source===source).reduce((n,c)=>n+(c.ga4Revenue||c.cost),0))} /></article><article className="card chart-card"><h2>{t.types}</h2><div className="donut-wrap"><Donut values={breakdown.map(r=>r.revenue)} /><div>{breakdown.map(r=><p key={r.type}><i style={{background:'#2563eb'}} />{r.type}</p>)}</div></div></article></section><section className="card table-card"><h2>{t.breakdown}</h2><div className="table-scroll"><table><thead><tr>{([['type','Typ kampaně'],['cost','Náklady'],['clicks','Kliknutí'],['sessions','Návštěvy (GA4)'],['cr','CR (%)'],['orders','Klíčové události'],['revenue','Tržby (GA4)'],['roas','PNO / ROAS'],['aov','AOV']] as const).map(([key,label])=><th key={key}><SortButton label={label} active={breakdownSort.key===key} dir={breakdownSort.dir} onClick={()=>sortBy<BreakdownKey>(setBreakdownSort,key)} /></th>)}</tr></thead><tbody>{displayBreakdown.map(r=><tr key={r.type}><td><b>{r.type}</b></td><td>{money(r.cost,lang)}</td><td>{number(r.clicks,lang)}</td><td>{number(r.sessions,lang)}</td><td><b>{r.cr.toFixed(2)}%</b></td><td>{number(r.orders,lang)}</td><td>{money(r.revenue,lang)}</td><td>{r.pno==null?'-':`${r.pno.toFixed(1)}% / ${r.roas?.toFixed(2)}x`}</td><td>{r.aov==null?'-':money(r.aov,lang)}</td></tr>)}</tbody></table></div></section><section className="card table-card"><h2>{t.campaigns}</h2><div className="table-scroll"><table><thead><tr>{([['source','Zdroj'],['name','Kampaň'],['type','Typ'],['status','Status'],['cost','Utraceno'],['clicks','Kliknutí / Zobrazení'],['ga4Sessions','GA4 Návštěvy'],['ga4Orders','GA4 Události'],['ga4Revenue','GA4 Tržby']] as const).map(([key,label])=><th key={key}><SortButton label={label} active={campaignSort.key===key} dir={campaignSort.dir} onClick={()=>sortBy<CampaignKey>(setCampaignSort,key)} /></th>)}</tr></thead><tbody>{displayCampaigns.map((c,i)=><tr key={`${c.name}-${i}`}><td><span className={`badge ${c.source.replaceAll(' ','-').toLowerCase()}`}>{c.source}</span></td><td>{c.name}</td><td><small>{c.type}</small></td><td>{c.status ? <span className={`status ${c.status.toLowerCase()}`}>{c.status}</span> : '–'}</td><td>{money(c.cost,lang)}</td><td>{number(c.clicks,lang)} / {number(c.impressions,lang)}</td><td>{number(c.ga4Sessions,lang)}</td><td>{number(c.ga4Orders,lang)}</td><td>{money(c.ga4Revenue,lang)}</td></tr>)}</tbody></table></div></section></>}</div><style jsx>{`*{box-sizing:border-box}.pd-shell{min-height:100vh;background:#f8fafc;color:#0f172a;padding:28px 20px;font-family:ui-sans-serif,system-ui,sans-serif}.pd-container{max-width:1400px;margin:auto}.pd-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.pd-header h1{font-size:clamp(1.4rem,3vw,1.9rem);margin:0 0 5px}.pd-header p,.upload p{margin:0;color:#64748b;font-size:.9rem}.lang{display:flex;gap:4px;padding:4px;background:#e2e8f0;border-radius:9px}.lang button{border:0;border-radius:6px;padding:7px 13px;color:#64748b;background:transparent;font-weight:700;cursor:pointer}.lang button.active{color:#2563eb;background:#fff;box-shadow:0 1px 2px #0002}.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;box-shadow:0 1px 3px #0000000d}.card h2{font-size:1.08rem;margin:0 0 15px}.upload{margin-bottom:24px}.upload-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:17px}.drop{position:relative;min-height:145px;border:2px dashed #e2e8f0;border-radius:9px;padding:19px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#fafafa;cursor:pointer;transition:.2s}.drop:hover{border-color:#2563eb;background:#eff6ff}.drop.loaded{border-color:#10b981;background:#ecfdf5}.drop .icon{font-size:24px}.drop small{color:#64748b;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.drop input{position:absolute;inset:0;opacity:0;cursor:pointer}.primary{width:100%;margin-top:16px;padding:12px 22px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer}.primary:hover{background:#1d4ed8}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:20px}.metric{padding:16px}.metric span{display:block;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-size:.75rem;font-weight:700}.metric strong{display:block;font-size:1.5rem;margin:6px 0}.metric small{color:#64748b;font-size:.75rem}.cr-grid{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.filter{display:flex;gap:9px;align-items:center;font-size:.86rem;color:#475569;margin:4px 0 22px}.dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px}.chart-card{min-height:330px}.bars{display:flex;flex-direction:column;gap:16px;margin-top:30px}.bar-row{display:grid;grid-template-columns:minmax(100px,1fr) 2fr auto;gap:10px;align-items:center;font-size:.82rem}.bar-row>div{height:14px;border-radius:99px;background:#e2e8f0;overflow:hidden}.bar-row i{display:block;height:100%;border-radius:99px}.bar-row b{font-size:.78rem;font-weight:600}.donut-wrap{display:flex;align-items:center;justify-content:center;gap:30px;min-height:245px}.donut{width:230px;height:230px;transform:rotate(0deg)}.donut-wrap p{font-size:.75rem;max-width:160px;margin:9px 0}.donut-wrap i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}.table-card{margin-bottom:24px;overflow:hidden}.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.82rem;white-space:nowrap}th,td{padding:11px 10px;border-bottom:1px solid #e2e8f0;text-align:left}th{background:#f8fafc;color:#475569;font-size:.72rem;text-transform:uppercase}tbody tr:hover{background:#f8fafc}.sort{border:0;background:none;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0}.badge,.status{display:inline-block;border-radius:999px;padding:3px 8px;font-size:.7rem;font-weight:700}.google-ads{background:#e8f0fe;color:#2563eb}.meta{background:#e0f2fe;color:#0666fe}.organika{background:#dcfce7;color:#059669}.přímé{background:#ede9fe;color:#7c3aed}.status-active{background:#dcfce7;color:#059669}.status-paused,.status-removed{background:#fee2e2;color:#dc2626}.status-completed{background:#fef3c7;color:#b45309}@media(max-width:900px){.dashboard-grid{grid-template-columns:1fr}}@media(max-width:620px){.pd-shell{padding:18px 12px}.pd-header{align-items:flex-start;flex-direction:column}.donut-wrap{flex-direction:column;gap:8px}.bar-row{grid-template-columns:1fr}.bar-row b{display:none}}`}</style></main>
+  const sourceLabels = useMemo(() => [...new Set(withMismatch.map(c=>c.source))], [withMismatch])
+  const totalBreakdownRevenue = breakdown.reduce((s,r)=>s+r.revenue,0)
+
+  return <main className="pd-shell"><div className="pd-container"><header className="pd-header"><div><h1>PPC &amp; GA4 Performance Dashboard</h1><p>{t.subtitle}</p></div><div className="lang"><button className={lang==='cz'?'active':''} onClick={() => setLang('cz')}>CZ</button><button className={lang==='en'?'active':''} onClick={() => setLang('en')}>EN</button></div></header><section className="upload card"><h2>{t.upload}</h2><p>{t.uploadSub}</p><div className="upload-grid">{uploadKinds.map(([kind,label,icon]) => <label className={`drop ${files[kind].name?'loaded':''}`} key={kind}><span className="icon">{icon}</span><strong>{label}</strong><small>{files[kind].name || 'Přetáhněte soubor / Drag & drop file'}</small><input type="file" accept=".csv,.xlsx,.xls,text/csv" onChange={onFile(kind)} /></label>)}</div><button className="primary" onClick={() => { if (!campaigns.length) { window.alert(lang==='cz'?'Nahrajte prosím alespoň jeden CSV soubor.':'Please upload at least one CSV file.'); return } setShowReport(true) }}>{t.generate}</button><button type="button" className="help-toggle" onClick={() => setShowHelp(v => !v)}>ℹ️ {t.helpToggle}</button>{showHelp && <div className="help-panel"><div><h4>🔍 Google Ads</h4><p>{t.helpGadsDesc}</p><ul><li><code>Campaign</code> / <code>Kampaň</code></li><li><code>Cost</code> / <code>Cena</code></li><li><code>Clicks</code> / <code>Kliknutí</code></li><li><code>Campaign status</code> / <code>Stav kampaně</code></li></ul></div><div><h4>📣 Meta Ads</h4><p>{t.helpMetaDesc}</p><ul><li><code>Název kampaně</code> / <code>Campaign name</code></li><li><code>Vydaná částka (CZK)</code> / <code>Amount spent</code></li><li><code>Kliknutí na odkazy</code> / <code>Link clicks</code></li><li><code>Doručování kampaně</code> / <code>Delivery</code></li></ul><p><strong>{t.helpMetaWarn}</strong></p></div><div><h4>📈 GA4</h4><p>{t.helpGa4Desc}</p><ul><li><code>Kampaň relace</code> / <code>Session campaign</code></li><li><code>Návštěvy</code> / <code>Sessions</code></li><li><code>Celkové tržby</code> / <code>Total revenue</code></li><li><code>Nákupy elektronického obchodu</code> / <code>Key events</code></li></ul></div></div>}</section>{showReport && <><section className="metric-grid">{[[t.cost,money(kpi.cost,lang),`Google: ${money(kpi.gadsCost,lang)} | Meta: ${money(kpi.metaCost,lang)}`],[t.revenue,money(kpi.revenue,lang),`PNO / COS: ${kpi.pno==null?'-':kpi.pno.toFixed(2)+'%'} | ROAS: ${kpi.roas==null?'-':kpi.roas.toFixed(2)+'x'}`],[t.orders,number(kpi.orders,lang),`AOV: ${money(kpi.aov,lang)}`],[t.traffic,number(kpi.sessions||kpi.clicks,lang),`Avg CPC: ${kpi.cpc?money(kpi.cpc,lang):'-'} | CR: ${kpi.sessions?((kpi.orders/kpi.sessions)*100).toFixed(2):'0'}%`]].map(([title,value,sub]) => <article className="metric card" key={title}><span>{title}</span><strong>{value}</strong><small>{sub}</small></article>)}</section><label className="filter"><input type="checkbox" checked={activeOnly} onChange={e=>setActiveOnly(e.target.checked)} />{t.filter}</label><section className="metric-grid cr-grid">{[{title:t.all,pct:kpi.crAll,color:'#2563eb',o:kpi.all.orders,s:kpi.all.sessions},{title:t.paid,pct:kpi.crPaid,color:'#10b981',o:kpi.paid.orders,s:kpi.paid.sessions},{title:t.gads,pct:kpi.crGads,color:'#4285f4',o:kpi.gads.orders,s:kpi.gads.sessions},{title:t.meta,pct:kpi.crMeta,color:'#0666fe',o:kpi.meta.orders,s:kpi.meta.sessions},{title:t.organic,pct:kpi.crOrganic,color:'#e37400',o:kpi.organic.orders,s:kpi.organic.sessions}].map(row => <article className="metric card" key={row.title}><span>{row.title}</span><strong style={{color:row.color}}>{row.pct.toFixed(2)} %</strong><small>{number(row.o,lang)} / {number(row.s,lang)}</small></article>)}</section><section className="dashboard-grid"><article className="card chart-card"><h2>{t.sources}</h2><div className="bars-legend"><span><i className="cost" />{t.costLabel}</span><span><i className="revenue" />{t.revLabel}</span></div><Bars labels={sourceLabels} costs={sourceLabels.map(s=>withMismatch.filter(c=>c.source===s).reduce((n,c)=>n+c.cost,0))} revenues={sourceLabels.map(s=>withMismatch.filter(c=>c.source===s).reduce((n,c)=>n+c.ga4Revenue,0))} lang={lang} /></article><article className="card chart-card"><h2>{t.types}</h2><div className="donut-wrap"><Donut labels={breakdown.map(r=>r.type)} values={breakdown.map(r=>r.revenue)} /><div>{breakdown.map((r,i)=><p key={r.type}><i style={{background:donutColors[i % donutColors.length]}} />{r.type} ({(totalBreakdownRevenue ? r.revenue/totalBreakdownRevenue*100 : 0).toFixed(1)}%)</p>)}</div></div></article></section><section className="card table-card"><h2>{t.breakdown}</h2><div className="table-scroll"><table><thead><tr>{([['type','Typ kampaně'],['cost','Náklady'],['clicks','Kliknutí'],['sessions','Návštěvy (GA4)'],['cr','CR (%)'],['orders','Klíčové události'],['revenue','Tržby (GA4)'],['roas','PNO / ROAS'],['aov','AOV']] as const).map(([key,label])=><th key={key}><SortButton label={label} active={breakdownSort.key===key} dir={breakdownSort.dir} onClick={()=>sortBy<BreakdownKey>(setBreakdownSort,key)} /></th>)}</tr></thead><tbody>{displayBreakdown.map(r=><tr key={r.type}><td><b>{r.type}</b></td><td>{money(r.cost,lang)}</td><td>{number(r.clicks,lang)}</td><td>{number(r.sessions,lang)}</td><td><b>{r.cr.toFixed(2)}%</b></td><td>{number(r.orders,lang)}</td><td>{money(r.revenue,lang)}</td><td>{r.pno==null?'-':`${r.pno.toFixed(1)}% / ${r.roas?.toFixed(2)}x`}</td><td>{r.aov==null?'-':money(r.aov,lang)}</td></tr>)}</tbody></table></div></section><section className="card table-card">{(mismatchSummary.noTracking.length > 0 || mismatchSummary.noSpend.length > 0) && <div className="mismatch-banner">{mismatchSummary.noTracking.length > 0 && <div>⚠️ {mismatchNoTrackingText(lang, mismatchSummary.noTracking.length, money(mismatchSummary.noTracking.reduce((s,c)=>s+c.cost,0),lang))}</div>}{mismatchSummary.noSpend.length > 0 && <div style={mismatchSummary.noTracking.length>0?{marginTop:8}:undefined}>⚠️ {mismatchNoSpendText(lang, mismatchSummary.noSpend.length, money(mismatchSummary.noSpend.reduce((s,c)=>s+c.ga4Revenue,0),lang))}</div>}</div>}<h2>{t.campaigns}</h2><div className="table-scroll"><table><thead><tr>{([['source','Zdroj'],['name','Kampaň'],['type','Typ'],['status','Status'],['cost','Utraceno'],['clicks','Kliknutí / Zobrazení'],['ga4Sessions','GA4 Návštěvy'],['ga4Orders','GA4 Události'],['ga4Revenue','GA4 Tržby']] as const).map(([key,label])=><th key={key}><SortButton label={label} active={campaignSort.key===key} dir={campaignSort.dir} onClick={()=>sortBy<CampaignKey>(setCampaignSort,key)} /></th>)}</tr></thead><tbody>{displayCampaigns.map((c,i)=><tr key={`${c.name}-${i}`} className={c.mismatch ? 'mismatch-row' : undefined}><td><span className={`badge ${c.source.split(' ').join('-').toLowerCase()}`}>{c.source}</span></td><td>{c.name}{c.mismatch && <span className="mismatch-icon" title={c.mismatch==='no-tracking' ? (lang==='cz'?'Útrata bez GA4 trackingu — zkontrolujte UTM/landing page':'Spend with no GA4 tracking — check UTM/landing page') : (lang==='cz'?'GA4 data bez odpovídající útraty — pravděpodobně staré jméno po přejmenování kampaně':'GA4 data with no matching spend — likely an old name from a campaign rename')}>⚠️</span>}</td><td><small>{c.type}</small></td><td>{c.status ? <span className={`status ${c.status.toLowerCase()}`}>{c.status}</span> : '–'}</td><td>{money(c.cost,lang)}</td><td>{number(c.clicks,lang)} / {number(c.impressions,lang)}</td><td>{number(c.ga4Sessions,lang)}</td><td>{number(c.ga4Orders,lang)}</td><td>{money(c.ga4Revenue,lang)}</td></tr>)}</tbody></table></div></section></>}</div><style jsx>{`*{box-sizing:border-box}.pd-shell{min-height:100vh;background:#f8fafc;color:#0f172a;padding:28px 20px;font-family:ui-sans-serif,system-ui,sans-serif}.pd-container{max-width:1400px;margin:auto}.pd-header{display:flex;justify-content:space-between;align-items:center;gap:16px;margin-bottom:24px}.pd-header h1{font-size:clamp(1.4rem,3vw,1.9rem);margin:0 0 5px}.pd-header p,.upload p{margin:0;color:#64748b;font-size:.9rem}.lang{display:flex;gap:4px;padding:4px;background:#e2e8f0;border-radius:9px}.lang button{border:0;border-radius:6px;padding:7px 13px;color:#64748b;background:transparent;font-weight:700;cursor:pointer}.lang button.active{color:#2563eb;background:#fff;box-shadow:0 1px 2px #0002}.card{background:#fff;border:1px solid #e2e8f0;border-radius:12px;padding:20px;box-shadow:0 1px 3px #0000000d}.card h2{font-size:1.08rem;margin:0 0 15px}.upload{margin-bottom:24px}.upload-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(220px,1fr));gap:14px;margin-top:17px}.drop{position:relative;min-height:145px;border:2px dashed #e2e8f0;border-radius:9px;padding:19px;text-align:center;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;background:#fafafa;cursor:pointer;transition:.2s}.drop:hover{border-color:#2563eb;background:#eff6ff}.drop.loaded{border-color:#10b981;background:#ecfdf5}.drop .icon{font-size:24px}.drop small{color:#64748b;max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.drop input{position:absolute;inset:0;opacity:0;cursor:pointer}.primary{width:100%;margin-top:16px;padding:12px 22px;border:0;border-radius:8px;background:#2563eb;color:#fff;font-weight:700;cursor:pointer}.primary:hover{background:#1d4ed8}.help-toggle{margin-top:10px;width:100%;padding:8px 14px;border:1px solid #e2e8f0;border-radius:8px;background:none;color:#2563eb;font-weight:600;font-size:.85rem;cursor:pointer}.help-toggle:hover{background:#eff6ff}.help-panel{margin-top:16px;padding-top:16px;border-top:1px solid #e2e8f0;display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:20px}.help-panel h4{font-size:.95rem;margin:0 0 8px}.help-panel p{font-size:.82rem;color:#64748b;margin:0 0 8px;line-height:1.5}.help-panel ul{margin:0 0 8px 18px;font-size:.82rem}.help-panel li{margin-bottom:4px}.help-panel code{background:#f1f5f9;padding:1px 5px;border-radius:4px;font-size:.8em}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:16px;margin-bottom:20px}.metric{padding:16px}.metric span{display:block;color:#64748b;text-transform:uppercase;letter-spacing:.06em;font-size:.75rem;font-weight:700}.metric strong{display:block;font-size:1.5rem;margin:6px 0}.metric small{color:#64748b;font-size:.75rem}.cr-grid{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}.filter{display:flex;gap:9px;align-items:center;font-size:.86rem;color:#475569;margin:4px 0 22px}.dashboard-grid{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-bottom:24px}.chart-card{min-height:330px}.bars-legend{display:flex;gap:16px;font-size:.78rem;color:#64748b;margin-bottom:10px}.bars-legend span{display:flex;align-items:center;gap:6px}.bars-legend i{width:9px;height:9px;border-radius:2px;display:inline-block}.bars-legend i.cost{background:#ef4444}.bars-legend i.revenue{background:#2563eb}.bars{display:flex;flex-direction:column;gap:14px;margin-top:10px}.bar-group span{display:block;font-size:.8rem;font-weight:600;margin-bottom:4px}.bar-pair{display:flex;flex-direction:column;gap:4px}.bar-line{display:grid;grid-template-columns:1fr auto;align-items:center;gap:8px}.bar-line>div{display:none}.bar-line{position:relative;height:16px;background:#e2e8f0;border-radius:99px;overflow:visible}.bar-line i{position:absolute;left:0;top:0;height:100%;border-radius:99px;display:block}.bar-line i.cost{background:#ef4444}.bar-line i.revenue{background:#2563eb}.bar-line b{position:relative;margin-left:auto;padding-left:8px;font-size:.72rem;font-weight:600;background:#f8fafc}.donut-wrap{display:flex;align-items:center;justify-content:center;gap:30px;min-height:245px}.donut{width:230px;height:230px}.donut-wrap p{font-size:.75rem;max-width:200px;margin:9px 0}.donut-wrap i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:7px}.table-card{margin-bottom:24px;overflow:hidden}.mismatch-banner{background:#fffbeb;border:1px solid #fde68a;border-radius:10px;padding:14px 16px;margin-bottom:16px;font-size:.85rem;color:#92400e}.mismatch-icon{display:inline-block;margin-left:6px;cursor:help;font-size:.9em}.mismatch-row td:first-child{border-left:3px solid #f59e0b}.table-scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:.82rem;white-space:nowrap}th,td{padding:11px 10px;border-bottom:1px solid #e2e8f0;text-align:left}th{background:#f8fafc;color:#475569;font-size:.72rem;text-transform:uppercase}tbody tr:hover{background:#f8fafc}.sort{border:0;background:none;color:inherit;font:inherit;font-weight:700;cursor:pointer;padding:0}.badge,.status{display:inline-block;border-radius:999px;padding:3px 8px;font-size:.7rem;font-weight:700}.google-ads{background:#e8f0fe;color:#2563eb}.meta{background:#e0f2fe;color:#0666fe}.organika{background:#dcfce7;color:#059669}.přímé{background:#ede9fe;color:#7c3aed}.status-active{background:#dcfce7;color:#059669}.status-paused{background:#fef3c7;color:#b45309}.status-removed{background:#fee2e2;color:#dc2626}.status-completed{background:#e0e7ff;color:#4338ca}@media(max-width:900px){.dashboard-grid{grid-template-columns:1fr}}@media(max-width:620px){.pd-shell{padding:18px 12px}.pd-header{align-items:flex-start;flex-direction:column}.donut-wrap{flex-direction:column;gap:8px}}`}</style></main>
 }
-function sumSource(source: string, key: 'cost', rows: Campaign[]): number { return rows.filter(c=>c.source===source).reduce((n,c)=>n+c[key],0) }
