@@ -14,7 +14,8 @@
     "react": "19.2.3",
     "react-dom": "19.2.3",
     "fast-xml-parser": "^4.5.0",
-    "axios": "^1.6.8"
+    "axios": "^1.6.8",
+    "xlsx": "^0.18.5"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.2.1",
