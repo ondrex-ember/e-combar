@@ -1,0 +1,2876 @@
+'use client';
+
+/**
+ * History Auditor — E-comBar
+ * ----------------------------------------------------------------------------
+ * Client-side analysis of Google Ads change history + daily performance.
+ * No API calls, no server round-trip — everything is parsed and computed in the
+ * browser from the uploaded files.
+ *
+ * INPUT FILES (auto-detected by header signature; drop all together):
+ *   1. Change history (REQUIRED)       Date & time, User, Campaign, Ad group, Changes
+ *   2. Campaign x Day performance (REQ) Campaign, Campaign state, Campaign type, Day,
+ *                                       Conversions, Conv. value, Clicks, Impr., Cost,
+ *                                       Search lost IS (rank), Search lost IS (budget),
+ *                                       Search impr. share   (no filters, no Budget column)
+ *   3. Campaigns table (REQUIRED)      Campaign, Campaign status, Budget, Bid strategy type,
+ *                                       Target ROAS, Campaign type
+ *   4. Conversion action x Day x Campaign (RECOMMENDED)
+ *                                       Campaign, Conversion action, Day, Conversions, Conv. value
+ *
+ * METHOD
+ *   - Material changes per campaign are merged into clusters (gap <= 1 day).
+ *   - Stable periods ("regimes") between clusters are measured on mature days only
+ *     (change days and the newest N days are excluded), with day-bootstrap intervals.
+ *   - Each cluster is judged by marginal ROAS (extra value / extra cost) versus the
+ *     break-even 1 / target PNO, with confidence caps for short periods.
+ *   - Findings are tiered: roll back / pause (now), scale (this week), hands off until
+ *     a date (with stop-loss), reuse what worked, don't repeat, notes.
+ *   - Target: PNO <= 30 % (ROAS >= 3.33, target ROAS 333 %) by default; PNO and ROAS
+ *     are always shown together.
+ * ----------------------------------------------------------------------------
+ */
+
+import { useMemo, useRef, useState, useCallback, type CSSProperties, type ReactNode } from 'react';
+
+// ============================================================================
+// ENGINE · PART A — generic helpers, file decoding, CSV/TSV parsing, sniffing
+// ============================================================================
+
+const DEFAULT_TARGET_PNO = 0.3; // PNO (cost / conv. value) ≤ 30 %  ⇔  ROAS ≥ 3.33
+const DEFAULT_LAG_DAYS = 3; // last N days are "immature" (conversion lag, IS reporting lag)
+const DEFAULT_WINDOW_DAYS = 28;
+const BOOT_N = 1500;
+
+// ---------- small numeric helpers -------------------------------------------
+
+function mulberry32(seed: number): () => number {
+  let a = seed | 0;
+  return () => {
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+function percentile(sortedAsc: number[], p: number): number {
+  if (sortedAsc.length === 0) return NaN;
+  const idx = (p / 100) * (sortedAsc.length - 1);
+  const lo = Math.floor(idx);
+  const hi = Math.ceil(idx);
+  if (lo === hi) return sortedAsc[lo];
+  const f = idx - lo;
+  const a = sortedAsc[lo];
+  const b = sortedAsc[hi];
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return f < 0.5 ? a : b;
+  return a + (b - a) * f;
+}
+
+function sumOf(a: number[]): number {
+  let s = 0;
+  for (const v of a) s += v;
+  return s;
+}
+
+function avgOf(a: number[]): number | null {
+  return a.length ? sumOf(a) / a.length : null;
+}
+
+// ---------- ISO day helpers (UTC, string based) --------------------------------
+
+function dayToMs(day: string): number {
+  return Date.parse(day + 'T00:00:00Z');
+}
+function addDays(day: string, n: number): string {
+  return new Date(dayToMs(day) + n * 86400000).toISOString().slice(0, 10);
+}
+function daysBetween(a: string, b: string): number {
+  return Math.round((dayToMs(b) - dayToMs(a)) / 86400000);
+}
+function pad2(n: number): string {
+  return n < 10 ? '0' + n : String(n);
+}
+
+const MONTHS: Record<string, number> = {
+  jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12
+};
+
+/** Day cell → YYYY-MM-DD. Accepts ISO, "Oct 15, 2026", "15. 10. 2026". */
+function parseDay(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const s = raw.trim();
+  if (/^\d{4}-\d{2}-\d{2}/.test(s)) return s.slice(0, 10);
+  let m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})/.exec(s);
+  if (m) {
+    const mo = MONTHS[m[1].slice(0, 3).toLowerCase()];
+    if (mo) return `${m[3]}-${pad2(mo)}-${pad2(parseInt(m[2], 10))}`;
+  }
+  m = /^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})/.exec(s);
+  if (m) return `${m[3]}-${pad2(parseInt(m[2], 10))}-${pad2(parseInt(m[1], 10))}`;
+  return null;
+}
+
+// ---------- number parsing (EN + CZ/SK/PL, currency glued to the number) -------
+
+/** "2,814.67" · "1 234,56" · "CZK 660.00" · "6.66%" (→0.0666) · "> 90%" (→0.9) · " --" (→null) */
+function parseNum(raw: string | undefined | null): number | null {
+  if (raw === undefined || raw === null) return null;
+  let s = raw.trim();
+  if (s === '' || s === '--' || s === '-' || s === 'N/A') return null;
+  const isPercent = s.includes('%');
+  s = s.replace(/%/g, '').trim();
+  s = s.replace(/^[<>]=?\s*/, '');
+  const negative = s.startsWith('-');
+  if (negative) s = s.slice(1).trim();
+  s = s.replace(/^[^\d\s.,]+\s?/u, '').replace(/\s?[^\d\s.,]+$/u, '').trim();
+  s = s.replace(/[\s ]/g, '');
+  const hasComma = s.includes(',');
+  const hasDot = s.includes('.');
+  if (hasComma && hasDot) {
+    if (s.lastIndexOf(',') > s.lastIndexOf('.')) s = s.replace(/\./g, '').replace(',', '.');
+    else s = s.replace(/,/g, '');
+  } else if (hasComma) {
+    if (/,\d{1,2}$/.test(s)) s = s.replace(',', '.');
+    else s = s.replace(/,/g, '');
+  }
+  const n = parseFloat(s);
+  if (Number.isNaN(n)) return null;
+  const signed = negative ? -n : n;
+  return isPercent ? signed / 100 : signed;
+}
+
+// ---------- file decoding -------------------------------------------------------
+
+/** Google Ads exports come as UTF-8 CSV or UTF-16LE TSV ("Excel .csv"). */
+function decodeBuffer(buf: ArrayBuffer): string {
+  const u8 = new Uint8Array(buf);
+  if (u8.length >= 2 && u8[0] === 0xff && u8[1] === 0xfe) return new TextDecoder('utf-16le').decode(u8.subarray(2));
+  if (u8.length >= 2 && u8[0] === 0xfe && u8[1] === 0xff) return new TextDecoder('utf-16be').decode(u8.subarray(2));
+  if (u8.length >= 3 && u8[0] === 0xef && u8[1] === 0xbb && u8[2] === 0xbf) return new TextDecoder('utf-8').decode(u8.subarray(3));
+  const n = Math.min(u8.length, 400);
+  let zeros = 0;
+  for (let i = 1; i < n; i += 2) if (u8[i] === 0) zeros++;
+  if (n > 20 && zeros > (n / 2) * 0.6) return new TextDecoder('utf-16le').decode(u8);
+  return new TextDecoder('utf-8').decode(u8);
+}
+
+// ---------- delimited text parser (quotes, embedded newlines) ---------------------
+
+function parseDelimited(text: string, delim: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = '';
+  let inQ = false;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (inQ) {
+      if (c === '"') {
+        if (text[i + 1] === '"') {
+          cur += '"';
+          i++;
+        } else inQ = false;
+      } else cur += c;
+    } else if (c === '"' && cur === '') {
+      inQ = true;
+    } else if (c === delim) {
+      row.push(cur);
+      cur = '';
+    } else if (c === '\n' || c === '\r') {
+      if (c === '\r' && text[i + 1] === '\n') i++;
+      row.push(cur);
+      cur = '';
+      rows.push(row);
+      row = [];
+    } else cur += c;
+  }
+  if (cur !== '' || row.length > 0) {
+    row.push(cur);
+    rows.push(row);
+  }
+  return rows.filter((r) => r.some((c) => c.trim() !== ''));
+}
+
+// ---------- header synonyms (EN + CZ, exact match after normalisation) -------------
+
+type ColKey =
+  | 'campaign' | 'state' | 'type' | 'day' | 'conv' | 'value' | 'clicks' | 'impr' | 'cost'
+  | 'lostRank' | 'lostBudget' | 'searchIS' | 'convAction' | 'budget' | 'bidType' | 'troas'
+  | 'dt' | 'user' | 'adGroup' | 'changes';
+
+const SYN: Record<ColKey, string[]> = {
+  campaign: ['campaign', 'kampaň', 'kampan'],
+  state: ['campaign state', 'campaign status', 'stav kampaně', 'stav kampane', 'status'],
+  type: ['campaign type', 'typ kampaně', 'typ kampane'],
+  day: ['day', 'date', 'den', 'datum'],
+  conv: ['conversions', 'konverze'],
+  value: ['conv. value', 'conversion value', 'hodnota konv.', 'hodnota konverzí', 'hodnota konverzi'],
+  clicks: ['clicks', 'kliknutí', 'kliknuti'],
+  impr: ['impr.', 'impressions', 'zobr.', 'zobrazení', 'zobrazeni'],
+  cost: ['cost', 'náklady', 'naklady', 'cena'],
+  lostRank: ['search lost is (rank)', 'search lost impr. share (rank)', 'ztr. podíl zobr. ve vyhl. (pořadí)', 'ztracený podíl zobrazení ve vyhledávání (pořadí)'],
+  lostBudget: ['search lost is (budget)', 'search lost impr. share (budget)', 'ztr. podíl zobr. ve vyhl. (rozpočet)', 'ztracený podíl zobrazení ve vyhledávání (rozpočet)'],
+  searchIS: ['search impr. share', 'search impression share', 'podíl zobr. ve vyhledávání', 'podíl zobr. ve vyhl.'],
+  convAction: ['conversion action', 'konverzní akce', 'konverzni akce'],
+  budget: ['budget', 'rozpočet', 'rozpocet'],
+  bidType: ['bid strategy type', 'typ nabídkové strategie', 'typ strategie nabídek'],
+  troas: ['target roas', 'cílové roas', 'cílová návratnost výdajů na reklamu (roas)'],
+  dt: ['date & time', 'datum a čas'],
+  user: ['user', 'uživatel'],
+  adGroup: ['ad group', 'reklamní skupina'],
+  changes: ['changes', 'změny']
+};
+
+function normHeader(h: string): string {
+  return h.replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+function buildColIndex(headers: string[]): Partial<Record<ColKey, number>> {
+  const hs = headers.map(normHeader);
+  const out: Partial<Record<ColKey, number>> = {};
+  (Object.keys(SYN) as ColKey[]).forEach((k) => {
+    for (const syn of SYN[k]) {
+      const i = hs.indexOf(syn);
+      if (i !== -1) {
+        out[k] = i;
+        break;
+      }
+    }
+  });
+  return out;
+}
+
+type FileKind = 'ledger' | 'perf' | 'convAction' | 'campaigns';
+
+interface SniffedTable {
+  kind: FileKind;
+  headers: string[];
+  rows: string[][]; // data rows (below header)
+  col: Partial<Record<ColKey, number>>;
+}
+
+/** Tries the usual delimiters and the first 12 lines for a header row; classifies the file. */
+function sniffTable(text: string): SniffedTable | null {
+  for (const delim of [',', '\t', ';']) {
+    const all = parseDelimited(text, delim);
+    for (let i = 0; i < Math.min(all.length, 12); i++) {
+      const col = buildColIndex(all[i]);
+      let kind: FileKind | null = null;
+      if (col.dt !== undefined && col.changes !== undefined) kind = 'ledger';
+      else if (col.campaign !== undefined && col.day !== undefined && col.convAction !== undefined) kind = 'convAction';
+      else if (col.campaign !== undefined && col.day !== undefined && col.cost !== undefined) kind = 'perf';
+      else if (col.campaign !== undefined && col.budget !== undefined && col.day === undefined) kind = 'campaigns';
+      if (kind) return { kind, headers: all[i], rows: all.slice(i + 1), col };
+    }
+  }
+  return null;
+}
+
+// ============================================================================
+// DOMAIN TYPES
+// ============================================================================
+
+interface PerfRow {
+  campaign: string;
+  state: string | null;
+  type: string | null;
+  date: string;
+  conv: number;
+  value: number;
+  clicks: number;
+  impr: number;
+  cost: number;
+  lostRank: number | null;
+  lostBudget: number | null;
+  searchIS: number | null;
+}
+
+interface ConvActionRow {
+  campaign: string;
+  date: string;
+  action: string;
+  conv: number;
+  value: number;
+  isPurchase: boolean;
+}
+
+interface CampaignInfo {
+  campaign: string;
+  state: string | null;
+  type: string | null;
+  budget: number | null;
+  bidType: string | null;
+  troas: number | null; // fraction (3.05 = 305 %)
+}
+
+interface LedgerEntry {
+  ts: number;
+  day: string;
+  user: string;
+  campaign: string;
+  adGroup: string;
+  text: string;
+}
+
+interface ParseNote {
+  level: 'error' | 'warn' | 'info';
+  message: string;
+}
+
+interface Parsed<T> {
+  rows: T[];
+  notes: ParseNote[];
+  skipped: number;
+  minDay: string | null;
+  maxDay: string | null;
+}
+
+const PURCHASE_RE = /purchase|nákup|nakup|transaction|transakce|order|objedn/i;
+
+function isTotalRow(cells: string[]): boolean {
+  const first = (cells[0] ?? '').trim();
+  return /^total\b|^celkem\b/i.test(first);
+}
+
+function cell(cells: string[], idx: number | undefined): string {
+  return idx === undefined ? '' : (cells[idx] ?? '');
+}
+
+function parsePerf(t: SniffedTable): Parsed<PerfRow> {
+  const notes: ParseNote[] = [];
+  const c = t.col;
+  const optional: [ColKey, string][] = [
+    ['conv', 'Conversions'], ['value', 'Conv. value'], ['clicks', 'Clicks'], ['impr', 'Impr.'],
+    ['lostRank', 'Search lost IS (rank)'], ['lostBudget', 'Search lost IS (budget)'], ['searchIS', 'Search impr. share']
+  ];
+  optional.forEach(([k, label]) => {
+    if (c[k] === undefined) notes.push({ level: k === 'conv' || k === 'value' ? 'error' : 'warn', message: `Column missing: ${label}` });
+  });
+  const map = new Map<string, PerfRow & { _impr: number; _n: number }>();
+  let skipped = 0;
+  let minDay: string | null = null;
+  let maxDay: string | null = null;
+  for (const r of t.rows) {
+    if (isTotalRow(r)) continue;
+    const campaign = cell(r, c.campaign).trim();
+    const date = parseDay(cell(r, c.day));
+    const cost = parseNum(cell(r, c.cost));
+    if (!campaign || !date || cost === null) {
+      skipped++;
+      continue;
+    }
+    const row = {
+      campaign,
+      state: c.state !== undefined ? cell(r, c.state).trim() || null : null,
+      type: c.type !== undefined ? cell(r, c.type).trim() || null : null,
+      date,
+      conv: parseNum(cell(r, c.conv)) ?? 0,
+      value: parseNum(cell(r, c.value)) ?? 0,
+      clicks: parseNum(cell(r, c.clicks)) ?? 0,
+      impr: parseNum(cell(r, c.impr)) ?? 0,
+      cost,
+      lostRank: c.lostRank !== undefined ? parseNum(cell(r, c.lostRank)) : null,
+      lostBudget: c.lostBudget !== undefined ? parseNum(cell(r, c.lostBudget)) : null,
+      searchIS: c.searchIS !== undefined ? parseNum(cell(r, c.searchIS)) : null
+    };
+    const key = campaign + '|' + date;
+    const ex = map.get(key);
+    if (!ex) map.set(key, { ...row, _impr: row.impr, _n: 1 });
+    else {
+      ex.conv += row.conv; ex.value += row.value; ex.clicks += row.clicks; ex.cost += row.cost;
+      const w = ex._impr + row.impr;
+      const mix = (a: number | null, b: number | null): number | null =>
+        a === null ? b : b === null ? a : w > 0 ? (a * ex._impr + b * row.impr) / w : (a + b) / 2;
+      ex.lostRank = mix(ex.lostRank, row.lostRank);
+      ex.lostBudget = mix(ex.lostBudget, row.lostBudget);
+      ex.searchIS = mix(ex.searchIS, row.searchIS);
+      ex.impr += row.impr; ex._impr = w; ex._n++;
+    }
+    if (!minDay || date < minDay) minDay = date;
+    if (!maxDay || date > maxDay) maxDay = date;
+  }
+  const rows: PerfRow[] = Array.from(map.values()).map(({ _impr, _n, ...rest }) => rest);
+  rows.sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.campaign < b.campaign ? -1 : 1));
+  return { rows, notes, skipped, minDay, maxDay };
+}
+
+function parseConvActions(t: SniffedTable): Parsed<ConvActionRow> {
+  const c = t.col;
+  const notes: ParseNote[] = [];
+  if (c.conv === undefined) notes.push({ level: 'error', message: 'Column missing: Conversions' });
+  const rows: ConvActionRow[] = [];
+  let skipped = 0;
+  let minDay: string | null = null;
+  let maxDay: string | null = null;
+  for (const r of t.rows) {
+    if (isTotalRow(r)) continue;
+    const campaign = cell(r, c.campaign).trim();
+    const date = parseDay(cell(r, c.day));
+    const action = cell(r, c.convAction).trim();
+    if (!campaign || !date || !action) {
+      skipped++;
+      continue;
+    }
+    rows.push({
+      campaign, date, action,
+      conv: parseNum(cell(r, c.conv)) ?? 0,
+      value: parseNum(cell(r, c.value)) ?? 0,
+      isPurchase: PURCHASE_RE.test(action)
+    });
+    if (!minDay || date < minDay) minDay = date;
+    if (!maxDay || date > maxDay) maxDay = date;
+  }
+  return { rows, notes, skipped, minDay, maxDay };
+}
+
+function parseCampaigns(t: SniffedTable): Parsed<CampaignInfo> {
+  const c = t.col;
+  const notes: ParseNote[] = [];
+  if (c.bidType === undefined) notes.push({ level: 'info', message: 'Optional column not found: Bid strategy type' });
+  if (c.troas === undefined) notes.push({ level: 'info', message: 'Optional column not found: Target ROAS' });
+  const map = new Map<string, CampaignInfo>();
+  let skipped = 0;
+  for (const r of t.rows) {
+    if (isTotalRow(r)) continue;
+    const campaign = cell(r, c.campaign).trim();
+    if (!campaign) {
+      skipped++;
+      continue;
+    }
+    map.set(campaign, {
+      campaign,
+      state: c.state !== undefined ? cell(r, c.state).trim() || null : null,
+      type: c.type !== undefined ? cell(r, c.type).trim() || null : null,
+      budget: parseNum(cell(r, c.budget)),
+      bidType: c.bidType !== undefined ? cell(r, c.bidType).trim() || null : null,
+      troas: c.troas !== undefined ? parseNum(cell(r, c.troas)) : null
+    });
+  }
+  return { rows: Array.from(map.values()), notes, skipped, minDay: null, maxDay: null };
+}
+
+/** "Oct 15, 2026, 8:35:39 PM" · "2026-10-15 20:35:39" · "15. 10. 2026 20:35:39" */
+function parseLedgerTs(raw: string): { ts: number; day: string } | null {
+  const s = raw.trim();
+  let y = 0, mo = 0, d = 0, h = 0, mi = 0, se = 0;
+  let m = /^([A-Za-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4}),?\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(AM|PM)?/i.exec(s);
+  if (m) {
+    mo = MONTHS[m[1].slice(0, 3).toLowerCase()] ?? 0;
+    d = parseInt(m[2], 10); y = parseInt(m[3], 10); h = parseInt(m[4], 10); mi = parseInt(m[5], 10); se = m[6] ? parseInt(m[6], 10) : 0;
+    const ap = m[7]?.toUpperCase();
+    if (ap === 'PM' && h < 12) h += 12;
+    if (ap === 'AM' && h === 12) h = 0;
+  } else if ((m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s))) {
+    y = +m[1]; mo = +m[2]; d = +m[3]; h = +m[4]; mi = +m[5]; se = m[6] ? +m[6] : 0;
+  } else if ((m = /^(\d{1,2})\.\s*(\d{1,2})\.\s*(\d{4})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s))) {
+    d = +m[1]; mo = +m[2]; y = +m[3]; h = +m[4]; mi = +m[5]; se = m[6] ? +m[6] : 0;
+  } else return null;
+  if (!mo) return null;
+  return { ts: Date.UTC(y, mo - 1, d, h, mi, se), day: `${y}-${pad2(mo)}-${pad2(d)}` };
+}
+
+function parseLedger(t: SniffedTable): Parsed<LedgerEntry> {
+  const c = t.col;
+  const notes: ParseNote[] = [];
+  const rows: LedgerEntry[] = [];
+  let skipped = 0;
+  let minDay: string | null = null;
+  let maxDay: string | null = null;
+  for (const r of t.rows) {
+    if (isTotalRow(r)) continue;
+    const ts = parseLedgerTs(cell(r, c.dt));
+    const text = cell(r, c.changes);
+    if (!ts || !text.trim()) {
+      skipped++;
+      continue;
+    }
+    rows.push({
+      ts: ts.ts, day: ts.day,
+      user: cell(r, c.user).trim(),
+      campaign: cell(r, c.campaign).trim(),
+      adGroup: cell(r, c.adGroup).trim(),
+      text
+    });
+    if (!minDay || ts.day < minDay) minDay = ts.day;
+    if (!maxDay || ts.day > maxDay) maxDay = ts.day;
+  }
+  rows.sort((a, b) => a.ts - b.ts);
+  const textual = rows.filter((r) => /changed|created|added|removed|enabled|paused|turned/i.test(r.text)).length;
+  if (rows.length > 0 && textual / rows.length < 0.5) {
+    notes.push({ level: 'warn', message: 'Change texts do not look English — switch the Google Ads interface language to English and re-export the Change history (the parser reads English wording).' });
+  }
+  return { rows, notes, skipped, minDay, maxDay };
+}
+// ============================================================================
+// ENGINE · PART B — change-history ledger: events, day-level changes, clusters
+// ============================================================================
+
+type EventKind =
+  | 'budget' | 'troas' | 'bidstrat' | 'aimax' | 'kwbulk' | 'kwbid' | 'negatives'
+  | 'adgroupTroas' | 'assets' | 'status' | 'goals' | 'geo';
+type LeverKind = 'budget' | 'troas' | 'bidstrat' | 'aimax';
+type LeverVal = number | string | boolean | null;
+
+interface LedgerEvent {
+  ts: number;
+  day: string;
+  campaign: string;
+  kind: EventKind;
+  from: LeverVal;
+  to: LeverVal;
+  count: number;
+  action: string;
+  user: string;
+}
+
+function fmtInt(n: number): string {
+  return Math.round(n).toLocaleString('en-US');
+}
+
+function fmtRoasPct(v: LeverVal): string {
+  return typeof v === 'number' ? Math.round(v * 100) + '%' : 'none';
+}
+
+/** Renames in the ledger ("Campaign name changed from A to B") → map old name → current name. */
+function buildAliasMap(entries: LedgerEntry[], known: Set<string>): Map<string, string> {
+  const alias = new Map<string, string>();
+  for (const e of entries) {
+    const re = /Campaign name changed from "([^"]*)" to "([^"]*)"/g;
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(e.text))) {
+      if (!known.has(m[1])) alias.set(m[1], m[2]);
+    }
+  }
+  return alias;
+}
+
+function resolveName(name: string, alias: Map<string, string>): string {
+  let cur = name;
+  for (let i = 0; i < 10; i++) {
+    const nx = alias.get(cur);
+    if (!nx || nx === cur) break;
+    cur = nx;
+  }
+  return cur;
+}
+
+function toNum(s: string): number | null {
+  return parseNum(s);
+}
+
+/** One ledger row → atomic events (one per recognised line). */
+function extractEvents(entries: LedgerEntry[], known: Set<string>): LedgerEvent[] {
+  const alias = buildAliasMap(entries, known);
+  const out: LedgerEvent[] = [];
+  for (const e of entries) {
+    const baseCamp = e.campaign ? resolveName(e.campaign, alias) : '';
+    const rawLines = e.text.split('\n');
+    const push = (campaign: string, kind: EventKind, from: LeverVal, to: LeverVal, count = 1, action = '') => {
+      if (!campaign) return;
+      out.push({ ts: e.ts, day: e.day, campaign, kind, from, to, count, action, user: e.user });
+    };
+    // Google Ads writes a header line ("Campaign changed", "7 ad group target ROAS updated") followed by
+    // indented detail lines. The header tells us whether a detail applies to the campaign or to a sub-entity.
+    let header = '';
+    for (const raw of rawLines) {
+      const L = raw.trim();
+      if (!L) continue;
+      if (!/^\s/.test(raw)) header = L;
+      const campLevel = !e.adGroup && !/ad group|asset|responsive search ad|keyword/i.test(header);
+      const campStatusHeader = /^\d*\s*campaigns?\b/i.test(header) || /^campaign changed$/i.test(header);
+      let m: RegExpExecArray | null;
+      // ---- budget (campaign name may only appear as a prefix of the line) ----
+      if ((m = /^(.*?)budget amount changed from\s+[^\d\s]*\s*([\d.,]+)\s+to\s+[^\d\s]*\s*([\d.,]+)/i.exec(L))) {
+        let camp = baseCamp;
+        if (!camp) {
+          const prefix = resolveName(m[1].replace(/:\s*$/, '').trim(), alias);
+          if (known.has(prefix)) camp = prefix;
+        }
+        push(camp, 'budget', toNum(m[2]), toNum(m[3]));
+      } else if (campLevel && (m = /target roas changed from\s*([\d.,]+)\s*%\s*to\s*([\d.,]+)\s*%/i.exec(L))) {
+        push(baseCamp, 'troas', toNum(m[1] + '%'), toNum(m[2] + '%'));
+      } else if (campLevel && (m = /target roas is\s*([\d.,]+)\s*%/i.exec(L))) {
+        push(baseCamp, 'troas', null, toNum(m[1] + '%'));
+      } else if (campLevel && (m = /target roas was\s*([\d.,]+)\s*%/i.exec(L))) {
+        push(baseCamp, 'troas', toNum(m[1] + '%'), null);
+      } else if ((m = /bid strategy type changed from\s*"([^"]*)"\s*to\s*"([^"]*)"/i.exec(L))) {
+        push(baseCamp, 'bidstrat', m[1], m[2]);
+      } else if ((m = /AI Max (?:changed from turned (on|off) to turned (on|off)|is turned (on|off))/i.exec(L))) {
+        const to = (m[2] ?? m[3]).toLowerCase() === 'on';
+        const from = m[1] ? m[1].toLowerCase() === 'on' : null;
+        push(baseCamp, 'aimax', from, to);
+      } else if ((m = /^(\d[\d,]*)\s+ad group target roas\s+(updated|increased|decreased)/i.exec(L))) {
+        push(baseCamp, 'adgroupTroas', null, null, parseInt(m[1].replace(/,/g, ''), 10), m[2].toLowerCase());
+      } else if ((m = /^(\d[\d,]*)\s+(?:(?:exact|phrase|broad)\s+match\s+)?keywords?\s+max cpc\s+(increased|decreased)/i.exec(L))) {
+        push(baseCamp, 'kwbid', null, null, parseInt(m[1].replace(/,/g, ''), 10), m[2].toLowerCase());
+      } else if ((m = /^(\d[\d,]*)\s+ad group max cpc\s+(increased|decreased)/i.exec(L))) {
+        push(baseCamp, 'kwbid', null, null, parseInt(m[1].replace(/,/g, ''), 10), m[2].toLowerCase());
+      } else if ((m = /^(\d[\d,]*)\s+negative\s+(?:(?:exact|phrase|broad)\s+match\s+)?keywords?\s+(added|removed)/i.exec(L))) {
+        push(baseCamp, 'negatives', null, null, parseInt(m[1].replace(/,/g, ''), 10), m[2].toLowerCase());
+      } else if (/negative keyword list\s+"[^"]*"\s+applied/i.test(L)) {
+        push(baseCamp, 'negatives', null, null, 500, 'list applied');
+      } else if ((m = /^(\d[\d,]*)\s+(?:(?:exact|phrase|broad)\s+match\s+)?keywords?\s+(enabled|added|removed|paused)\b/i.exec(L))) {
+        push(baseCamp, 'kwbulk', null, null, parseInt(m[1].replace(/,/g, ''), 10), m[2].toLowerCase());
+      } else if ((m = /^(\d[\d,]*)\s+assets?\s+in asset group\s+"[^"]*"\s+created/i.exec(L))) {
+        push(baseCamp, 'assets', null, null, parseInt(m[1].replace(/,/g, ''), 10), 'created');
+      } else if (campStatusHeader && !e.adGroup && (m = /^Status changed from\s+(enabled|paused|active)\s+to\s+(enabled|paused|active)\s*$/i.exec(L))) {
+        const norm = (s: string) => (s.toLowerCase() === 'paused' ? 'paused' : 'enabled');
+        push(baseCamp, 'status', norm(m[1]), norm(m[2]));
+      } else if (/standard goals changed|conversion goals? (changed|added|removed)/i.test(L)) {
+        push(baseCamp, 'goals', null, null, 1, 'goals');
+      } else if (/(proximity|location) targets? (added|removed|changed)/i.test(L)) {
+        push(baseCamp, 'geo', null, null, 1, 'geo');
+      }
+    }
+  }
+  return out;
+}
+
+// ---------- day-level changes ---------------------------------------------------
+
+interface LeverChange {
+  from: LeverVal;
+  to: LeverVal;
+}
+
+interface DayChange {
+  campaign: string;
+  day: string;
+  minor: string[]; // changes below the materiality threshold (shown for context only)
+  summaries: string[];
+  kinds: EventKind[];
+  levers: Partial<Record<LeverKind, LeverChange>>;
+  material: boolean;
+  users: string[];
+  flaps: { kind: LeverKind; path: LeverVal[] }[];
+}
+
+function sameLever(a: LeverVal, b: LeverVal): boolean {
+  if (typeof a === 'number' && typeof b === 'number') return Math.abs(a - b) < 1e-9 || Math.abs(a / (b || 1) - 1) < 0.0001;
+  return a === b;
+}
+
+/** Aggregate events per campaign+day+kind, decide materiality, build plain-language summaries. */
+function buildDayChanges(events: LedgerEvent[]): DayChange[] {
+  const groups = new Map<string, LedgerEvent[]>();
+  for (const ev of events) {
+    const key = ev.campaign + '||' + ev.day;
+    const arr = groups.get(key);
+    if (arr) arr.push(ev);
+    else groups.set(key, [ev]);
+  }
+  const out: DayChange[] = [];
+  groups.forEach((evs, key) => {
+    const [campaign, day] = key.split('||');
+    evs.sort((a, b) => a.ts - b.ts);
+    const byKind = new Map<EventKind, LedgerEvent[]>();
+    for (const ev of evs) {
+      const a = byKind.get(ev.kind);
+      if (a) a.push(ev);
+      else byKind.set(ev.kind, [ev]);
+    }
+    const dc: DayChange = { campaign, day, minor: [], summaries: [], kinds: [], levers: {}, material: false, users: Array.from(new Set(evs.map((e) => e.user))), flaps: [] };
+    const mark = (kind: EventKind, summary: string) => {
+      dc.material = true;
+      dc.kinds.push(kind);
+      dc.summaries.push(summary);
+    };
+    byKind.forEach((list, kind) => {
+      const first = list[0];
+      const last = list[list.length - 1];
+      const total = sumOf(list.map((x) => x.count));
+      switch (kind) {
+        case 'budget': {
+          const from = first.from as number | null;
+          const to = last.to as number | null;
+          if (list.length >= 3) dc.flaps.push({ kind: 'budget', path: [first.from, ...list.map((x) => x.to)] });
+          if (from !== null && to !== null && from > 0 && Math.abs(to / from - 1) >= 0.15) {
+            dc.levers.budget = { from, to };
+            mark('budget', `Budget ${fmtInt(from)} → ${fmtInt(to)}${list.length >= 3 ? ` (changed ${list.length}× that day)` : ''}`);
+          }
+          break;
+        }
+        case 'troas': {
+          if (list.length >= 3) dc.flaps.push({ kind: 'troas', path: [first.from, ...list.map((x) => x.to)] });
+          if (!sameLever(first.from, last.to)) {
+            dc.levers.troas = { from: first.from, to: last.to };
+            mark('troas', `Target ROAS ${fmtRoasPct(first.from)} → ${last.to === null ? 'removed' : fmtRoasPct(last.to)}`);
+          }
+          break;
+        }
+        case 'bidstrat':
+          if (first.from !== last.to) {
+            dc.levers.bidstrat = { from: first.from, to: last.to };
+            mark('bidstrat', `Bidding: ${first.from} → ${last.to}`);
+          }
+          break;
+        case 'aimax':
+          if (first.from !== last.to) {
+            dc.levers.aimax = { from: first.from, to: last.to };
+            mark('aimax', `AI Max turned ${last.to ? 'ON' : 'OFF'}`);
+          }
+          break;
+        case 'kwbulk':
+          if (total >= 100) mark('kwbulk', `${fmtInt(total)} keywords ${first.action} in bulk`);
+          else dc.minor.push(`${fmtInt(total)} keywords ${first.action}`);
+          break;
+        case 'kwbid':
+          if (total >= 10) mark('kwbid', `${fmtInt(total)} keyword/ad-group bids ${first.action}`);
+          else dc.minor.push(`${fmtInt(total)} keyword/ad-group bids ${first.action}`);
+          break;
+        case 'negatives':
+          if (list.some((x) => x.action === 'list applied')) mark('negatives', 'Negative keyword list applied');
+          else if (total >= 50) mark('negatives', `${fmtInt(total)} negative keywords ${first.action}`);
+          else dc.minor.push(`${fmtInt(total)} negative keywords ${first.action}`);
+          break;
+        case 'adgroupTroas':
+          if (total >= 3) mark('adgroupTroas', `Ad-group target ROAS changed (${fmtInt(total)} ad groups)`);
+          else dc.minor.push(`Ad-group target ROAS changed (${fmtInt(total)})`);
+          break;
+        case 'assets': {
+          const mx = Math.max(...list.map((x) => x.count));
+          if (mx >= 10) mark('assets', `${fmtInt(mx)} new assets in asset group`);
+          else dc.minor.push(`${fmtInt(mx)} new assets`);
+          break;
+        }
+        case 'status':
+          mark('status', `Campaign ${last.to === 'paused' ? 'PAUSED' : 'ENABLED'}`);
+          break;
+        case 'goals':
+          mark('goals', 'Conversion goals changed');
+          break;
+        case 'geo':
+          mark('geo', 'Location targeting changed');
+          break;
+      }
+    });
+    if (dc.material || dc.flaps.length || dc.minor.length) out.push(dc);
+  });
+  out.sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : a.campaign < b.campaign ? -1 : 1));
+  return out;
+}
+
+// ---------- clusters (consecutive/adjacent material days, per campaign) -------------
+
+interface Cluster {
+  campaign: string;
+  start: string;
+  end: string;
+  changes: string[];
+  levers: Partial<Record<LeverKind, LeverChange>>;
+  kinds: EventKind[];
+  users: string[];
+}
+
+function buildClusters(dayChanges: DayChange[]): Map<string, Cluster[]> {
+  const byCamp = new Map<string, DayChange[]>();
+  for (const d of dayChanges) {
+    if (!d.material) continue;
+    const a = byCamp.get(d.campaign);
+    if (a) a.push(d);
+    else byCamp.set(d.campaign, [d]);
+  }
+  const out = new Map<string, Cluster[]>();
+  byCamp.forEach((list, campaign) => {
+    list.sort((a, b) => (a.day < b.day ? -1 : 1));
+    const clusters: Cluster[] = [];
+    let cur: Cluster | null = null;
+    for (const d of list) {
+      if (cur && daysBetween(cur.end, d.day) <= 1) {
+        cur.end = d.day;
+      } else {
+        cur = { campaign, start: d.day, end: d.day, changes: [], levers: {}, kinds: [], users: [] };
+        clusters.push(cur);
+      }
+      d.summaries.forEach((s) => {
+        if (!cur!.changes.includes(s)) cur!.changes.push(s);
+      });
+      d.kinds.forEach((k) => {
+        if (!cur!.kinds.includes(k)) cur!.kinds.push(k);
+      });
+      d.users.forEach((u) => {
+        if (!cur!.users.includes(u)) cur!.users.push(u);
+      });
+      (Object.keys(d.levers) as LeverKind[]).forEach((lk) => {
+        const lc = d.levers[lk]!;
+        const ex = cur!.levers[lk];
+        cur!.levers[lk] = ex ? { from: ex.from, to: lc.to } : { from: lc.from, to: lc.to };
+      });
+    }
+    out.set(campaign, clusters);
+  });
+  return out;
+}
+
+// ---------- budget series --------------------------------------------------------
+
+function budgetEvents(events: LedgerEvent[], campaign: string): LedgerEvent[] {
+  return events.filter((e) => e.campaign === campaign && e.kind === 'budget' && typeof e.from === 'number' && typeof e.to === 'number').sort((a, b) => a.ts - b.ts);
+}
+
+/** Budget in force on `day` (a change takes effect on the following day). */
+function budgetOnDay(evs: LedgerEvent[], day: string, fallback: number | null): number | null {
+  if (evs.length === 0) return fallback;
+  let v = evs[0].from as number;
+  for (const e of evs) if (e.day < day) v = e.to as number;
+  return v;
+}
+
+/** Current state of a lever after the last ledger event (undefined = never touched). */
+function lastLeverTo(events: LedgerEvent[], campaign: string, kind: LeverKind): LeverVal | undefined {
+  let res: LeverVal | undefined = undefined;
+  for (const e of events) if (e.campaign === campaign && e.kind === kind) res = e.to;
+  return res;
+}
+// ============================================================================
+// ENGINE · PART C — daily series, statistics, regimes, transitions
+// ============================================================================
+
+type Confidence = 'high' | 'medium' | 'low';
+
+interface DayAgg {
+  date: string;
+  cost: number;
+  value: number;
+  conv: number;
+  clicks: number;
+  impr: number;
+  purch: number | null; // purchase conversions (needs the conversion-action file)
+  lostRank: number | null;
+  lostBudget: number | null;
+  searchIS: number | null;
+  budget: number | null;
+}
+
+interface Stats {
+  n: number;
+  cost: number;
+  value: number;
+  conv: number;
+  clicks: number;
+  impr: number;
+  purch: number | null;
+  cpd: number; // cost per day
+  vpd: number; // value per day
+  convPd: number;
+  pno: number; // cost / value (Infinity if no value)
+  roas: number | null;
+  cpc: number | null;
+  vpc: number | null;
+  costPerConv: number | null;
+  pnoLo: number | null;
+  pnoHi: number | null;
+  lostRank: number | null;
+  lostBudget: number | null;
+  searchIS: number | null;
+  budget: number | null;
+  util: number | null; // cost / (budget × days)
+  topDayShare: number | null; // biggest single day's share of value (lumpiness)
+}
+
+function bootPno(days: DayAgg[], rng: () => number): [number, number] | null {
+  const n = days.length;
+  if (n < 4) return null;
+  const c = days.map((d) => d.cost);
+  const v = days.map((d) => d.value);
+  const res: number[] = [];
+  for (let b = 0; b < BOOT_N; b++) {
+    let sc = 0;
+    let sv = 0;
+    for (let i = 0; i < n; i++) {
+      const j = Math.floor(rng() * n);
+      sc += c[j];
+      sv += v[j];
+    }
+    res.push(sv > 0 ? sc / sv : Infinity);
+  }
+  res.sort((a, b) => a - b);
+  return [percentile(res, 2.5), percentile(res, 97.5)];
+}
+
+function bootMroas(a: DayAgg[], b: DayAgg[], rng: () => number): [number, number] | null {
+  if (a.length < 4 || b.length < 4) return null;
+  const ac = a.map((d) => d.cost), av = a.map((d) => d.value);
+  const bc = b.map((d) => d.cost), bv = b.map((d) => d.value);
+  const res: number[] = [];
+  for (let k = 0; k < BOOT_N; k++) {
+    let sac = 0, sav = 0, sbc = 0, sbv = 0;
+    for (let i = 0; i < a.length; i++) {
+      const j = Math.floor(rng() * a.length);
+      sac += ac[j]; sav += av[j];
+    }
+    for (let i = 0; i < b.length; i++) {
+      const j = Math.floor(rng() * b.length);
+      sbc += bc[j]; sbv += bv[j];
+    }
+    const dc = sbc / b.length - sac / a.length;
+    const dv = sbv / b.length - sav / a.length;
+    if (Math.abs(dc) > 1) res.push(dv / dc);
+  }
+  if (res.length < BOOT_N * 0.5) return null;
+  res.sort((x, y) => x - y);
+  return [percentile(res, 2.5), percentile(res, 97.5)];
+}
+
+function computeStats(days: DayAgg[], rng: () => number, withCi = true): Stats {
+  const n = days.length;
+  const cost = sumOf(days.map((d) => d.cost));
+  const value = sumOf(days.map((d) => d.value));
+  const conv = sumOf(days.map((d) => d.conv));
+  const clicks = sumOf(days.map((d) => d.clicks));
+  const impr = sumOf(days.map((d) => d.impr));
+  const purchKnown = days.length > 0 && days.every((d) => d.purch !== null);
+  const purch = purchKnown ? sumOf(days.map((d) => d.purch as number)) : null;
+  const nz = (x: number | null): number[] => (x === null ? [] : [x]);
+  const lr = days.flatMap((d) => nz(d.lostRank));
+  const lb = days.flatMap((d) => nz(d.lostBudget));
+  const si = days.flatMap((d) => nz(d.searchIS));
+  const bd = days.flatMap((d) => nz(d.budget));
+  const budget = avgOf(bd);
+  const budgetSum = bd.length === n ? sumOf(bd) : null;
+  const maxDayVal = days.reduce((m, d) => Math.max(m, d.value), 0);
+  let pnoLo: number | null = null;
+  let pnoHi: number | null = null;
+  if (withCi) {
+    const ci = bootPno(days, rng);
+    if (ci) [pnoLo, pnoHi] = ci;
+  }
+  return {
+    n, cost, value, conv, clicks, impr, purch,
+    cpd: n ? cost / n : 0,
+    vpd: n ? value / n : 0,
+    convPd: n ? conv / n : 0,
+    pno: value > 0 ? cost / value : cost > 0 ? Infinity : NaN,
+    roas: cost > 0 ? value / cost : null,
+    cpc: clicks > 0 ? cost / clicks : null,
+    vpc: clicks > 0 ? value / clicks : null,
+    costPerConv: conv > 0 ? cost / conv : null,
+    pnoLo, pnoHi,
+    lostRank: avgOf(lr), lostBudget: avgOf(lb), searchIS: avgOf(si),
+    budget,
+    util: budgetSum && budgetSum > 0 ? cost / budgetSum : null,
+    topDayShare: value > 0 ? maxDayVal / value : null
+  };
+}
+
+// ============================================================================
+// Daily series per campaign
+// ============================================================================
+
+function buildDailyByCampaign(
+  perf: PerfRow[],
+  actions: ConvActionRow[] | null,
+  events: LedgerEvent[],
+  info: Map<string, CampaignInfo>
+): Map<string, DayAgg[]> {
+  const purch = new Map<string, number>();
+  if (actions) {
+    for (const a of actions) {
+      if (!a.isPurchase) continue;
+      const k = a.campaign + '|' + a.date;
+      purch.set(k, (purch.get(k) ?? 0) + a.conv);
+    }
+  }
+  const out = new Map<string, DayAgg[]>();
+  const budgetEvs = new Map<string, LedgerEvent[]>();
+  for (const r of perf) {
+    let arr = out.get(r.campaign);
+    if (!arr) {
+      arr = [];
+      out.set(r.campaign, arr);
+      budgetEvs.set(r.campaign, budgetEvents(events, r.campaign));
+    }
+    arr.push({
+      date: r.date, cost: r.cost, value: r.value, conv: r.conv, clicks: r.clicks, impr: r.impr,
+      purch: actions ? purch.get(r.campaign + '|' + r.date) ?? 0 : null,
+      lostRank: r.lostRank, lostBudget: r.lostBudget, searchIS: r.searchIS,
+      budget: budgetOnDay(budgetEvs.get(r.campaign)!, r.date, info.get(r.campaign)?.budget ?? null)
+    });
+  }
+  out.forEach((arr) => arr.sort((a, b) => (a.date < b.date ? -1 : 1)));
+  return out;
+}
+
+// ============================================================================
+// Regimes (stable periods between material change clusters)
+// ============================================================================
+
+interface Regime {
+  id: string;
+  campaign: string;
+  index: number;
+  clusterIdx: number; // index of the cluster that started this regime (-1 = baseline)
+  start: string;
+  end: string;
+  label: string;
+  changes: string[];
+  minor: string[];
+  daysAll: DayAgg[]; // incl. immature tail
+  days: DayAgg[]; // mature days only (used for statistics)
+  stats: Stats;
+  evaluable: boolean; // ≥ 4 mature days
+  tooShort: boolean; // < 3 mature days
+  immature: boolean; // regime reaches into the lag window
+  levers: Record<LeverKind, LeverVal | undefined>;
+}
+
+function leverAt(events: LedgerEvent[], campaign: string, kind: LeverKind, day: string): LeverVal | undefined {
+  let firstFrom: LeverVal | undefined = undefined;
+  let cur: LeverVal | undefined = undefined;
+  let seen = false;
+  for (const e of events) {
+    if (e.campaign !== campaign || e.kind !== kind) continue;
+    if (!seen) {
+      firstFrom = e.from;
+      seen = true;
+    }
+    if (e.day < day) cur = e.to;
+  }
+  if (!seen) return undefined;
+  return cur !== undefined ? cur : firstFrom;
+}
+
+function buildRegimes(
+  campaign: string,
+  daily: DayAgg[],
+  clusters: Cluster[],
+  minorChanges: DayChange[],
+  events: LedgerEvent[],
+  matureEnd: string,
+  seed: number
+): Regime[] {
+  if (daily.length === 0) return [];
+  const firstDay = daily[0].date;
+  const lastDay = daily[daily.length - 1].date;
+  const segs: { start: string; end: string; clusterIdx: number }[] = [];
+  let cursor = firstDay;
+  let prevIdx = -1;
+  clusters.forEach((c, i) => {
+    if (c.start > firstDay) {
+      const e = addDays(c.start, -1);
+      if (cursor <= e) segs.push({ start: cursor, end: e, clusterIdx: prevIdx });
+    }
+    cursor = addDays(c.end, 1) > cursor ? addDays(c.end, 1) : cursor;
+    prevIdx = i;
+  });
+  if (cursor <= lastDay) segs.push({ start: cursor, end: lastDay, clusterIdx: prevIdx });
+
+  const rng = mulberry32(seed);
+  const out: Regime[] = [];
+  for (const s of segs) {
+    const daysAll = daily.filter((d) => d.date >= s.start && d.date <= s.end);
+    if (daysAll.length === 0) continue;
+    const days = daysAll.filter((d) => d.date <= matureEnd);
+    const cl = s.clusterIdx >= 0 ? clusters[s.clusterIdx] : null;
+    const stats = computeStats(days, rng);
+    const minor: string[] = [];
+    minorChanges.forEach((m) => {
+      if (m.campaign === campaign && m.day >= s.start && m.day <= s.end) m.minor.forEach((x) => minor.push(`${m.day.slice(5)}: ${x}`));
+    });
+    const startDay = daysAll[0].date;
+    out.push({
+      id: `${campaign}#${out.length}`,
+      campaign,
+      index: out.length,
+      clusterIdx: s.clusterIdx,
+      start: startDay,
+      end: daysAll[daysAll.length - 1].date,
+      label: cl ? cl.changes.join(' · ') : 'Baseline (before the first logged change)',
+      changes: cl ? cl.changes : [],
+      minor,
+      daysAll,
+      days,
+      stats,
+      evaluable: days.length >= 4,
+      tooShort: days.length < 3,
+      immature: daysAll[daysAll.length - 1].date > matureEnd,
+      levers: {
+        budget: stats.budget ?? undefined,
+        troas: leverAt(events, campaign, 'troas', startDay),
+        bidstrat: leverAt(events, campaign, 'bidstrat', startDay),
+        aimax: leverAt(events, campaign, 'aimax', startDay)
+      }
+    });
+  }
+  return out;
+}
+
+// ============================================================================
+// Transitions: did the change cluster help or hurt?  (A = baseline regime, B = after)
+// ============================================================================
+
+type Verdict = 'revert' | 'positive' | 'neutral' | 'hold';
+
+interface Transition {
+  campaign: string;
+  from: Regime;
+  to: Regime;
+  clusters: Cluster[];
+  changes: string[];
+  clusterStart: string;
+  clusterEnd: string;
+  dCost: number;
+  dValue: number;
+  mroas: number | null;
+  mroasLo: number | null;
+  mroasHi: number | null;
+  verdict: Verdict;
+  confidence: Confidence | null;
+  reason: string;
+  valuePoor: boolean;
+  stillActive: boolean;
+  lumpy: boolean;
+}
+
+function fmtPno(p: number | null | undefined, digits = 0): string {
+  if (p === null || p === undefined || Number.isNaN(p)) return '—';
+  if (!Number.isFinite(p)) return '∞';
+  if (p > 10) return '>1000%';
+  return (p * 100).toFixed(digits) + '%';
+}
+function fmtRoas(r: number | null | undefined): string {
+  return r === null || r === undefined || !Number.isFinite(r) ? '—' : r.toFixed(2);
+}
+function fmtPnoRange(s: Stats): string {
+  return s.pnoLo !== null && s.pnoHi !== null ? ` [${fmtPno(s.pnoLo)}–${fmtPno(s.pnoHi)}]` : '';
+}
+function clampConf(c: Confidence, max: Confidence): Confidence {
+  const order: Confidence[] = ['low', 'medium', 'high'];
+  return order[Math.min(order.indexOf(c), order.indexOf(max))];
+}
+
+/** How many of the lever changes inside the clusters are still in force today (null = no lever changes). */
+function leverStatus(events: LedgerEvent[], campaign: string, clusters: Cluster[]): { changed: number; reverted: number } | null {
+  const merged: Partial<Record<LeverKind, LeverChange>> = {};
+  for (const c of clusters) {
+    (Object.keys(c.levers) as LeverKind[]).forEach((k) => {
+      const lc = c.levers[k]!;
+      merged[k] = merged[k] ? { from: merged[k]!.from, to: lc.to } : { from: lc.from, to: lc.to };
+    });
+  }
+  const kinds = Object.keys(merged) as LeverKind[];
+  if (kinds.length === 0) return null;
+  let reverted = 0;
+  for (const k of kinds) {
+    const cur = lastLeverTo(events, campaign, k);
+    if (cur === undefined) continue;
+    let pre = merged[k]!.from;
+    if (k === 'aimax' && pre === null) pre = false;
+    if (k === 'budget') {
+      if (typeof pre === 'number' && typeof cur === 'number' && pre > 0 && Math.abs(cur / pre - 1) < 0.15) reverted++;
+    } else if (sameLever(pre, cur)) reverted++;
+  }
+  return { changed: kinds.length, reverted };
+}
+
+function judgeTransition(
+  A: Regime,
+  B: Regime,
+  clusters: Cluster[],
+  isLast: boolean,
+  events: LedgerEvent[],
+  valuePoor: boolean,
+  t: number,
+  seed: number
+): Transition {
+  const be = 1 / t;
+  const rng = mulberry32(seed);
+  const as = A.stats;
+  const bs = B.stats;
+  const dCost = bs.cpd - as.cpd;
+  const dValue = bs.vpd - as.vpd;
+  const moved = Math.abs(dCost) >= Math.max(25, 0.08 * as.cpd);
+  const mroas = moved ? dValue / dCost : null;
+  const ci = moved ? bootMroas(A.days, B.days, rng) : null;
+  const lumpy = (bs.topDayShare !== null && bs.topDayShare >= 0.5) || bs.conv < 6;
+  const ls = leverStatus(events, B.campaign, clusters);
+  const stillActive = ls === null ? isLast : ls.reverted === 0;
+  const budgetOnly = clusters.every((c) => c.kinds.every((k) => k === 'budget'));
+  const budgetUp = budgetOnly && clusters[0].levers.budget && typeof clusters[0].levers.budget.to === 'number' && typeof clusters[0].levers.budget.from === 'number'
+    ? (clusters[clusters.length - 1].levers.budget!.to as number) > (clusters[0].levers.budget.from as number) : false;
+  const base = {
+    campaign: B.campaign, from: A, to: B, clusters,
+    changes: Array.from(new Set(clusters.flatMap((c) => c.changes))),
+    clusterStart: clusters[0].start, clusterEnd: clusters[clusters.length - 1].end,
+    dCost, dValue, mroas, mroasLo: ci ? ci[0] : null, mroasHi: ci ? ci[1] : null,
+    valuePoor, stillActive, lumpy
+  };
+  const mk = (verdict: Verdict, confidence: Confidence | null, reason: string): Transition => ({ ...base, verdict, confidence, reason });
+
+  if (bs.n < 3) return mk('hold', null, `Only ${bs.n} mature day(s) since the change — too early to judge.`);
+
+  if (valuePoor) {
+    const ca = as.costPerConv;
+    const cb = bs.costPerConv;
+    if (ca !== null && cb !== null) {
+      if (cb > 2.5 * ca && bs.convPd < 0.6 * as.convPd) {
+        return mk('revert', bs.n >= 5 ? 'high' : 'medium', `Cost per conversion ${ca.toFixed(1)} → ${cb.toFixed(1)} CZK while conversions/day fell ${as.convPd.toFixed(1)} → ${bs.convPd.toFixed(1)}.`);
+      }
+      if (cb < 0.6 * ca && bs.convPd >= 0.8 * as.convPd) {
+        return mk('positive', bs.n >= 5 ? 'medium' : 'low', `Cost per conversion ${ca.toFixed(1)} → ${cb.toFixed(1)} CZK with conversions/day ${as.convPd.toFixed(1)} → ${bs.convPd.toFixed(1)}.`);
+      }
+    }
+    return mk('neutral', null, 'No clear change in cost per conversion.');
+  }
+
+  const bp = bs.pno;
+  const ap = as.pno;
+  const badLevel = bs.pnoLo !== null && bs.pnoLo > t;
+  const weakBad = bp > t * 1.15;
+  const goodLevel = bs.pnoHi !== null && bs.pnoHi <= t;
+  const weakGood = bp <= t;
+  const marginalBad = dCost > 0 && ci !== null && ci[1] < be;
+  const marginalGood = dCost > 0 && ci !== null && ci[0] >= be;
+  const mTxt = mroas !== null ? `marginal ROAS ${mroas.toFixed(2)}${ci ? ` [${ci[0].toFixed(2)}; ${ci[1].toFixed(2)}]` : ''} vs break-even ${be.toFixed(2)}` : '';
+  const spend = `spend ${dCost >= 0 ? '+' : ''}${fmtInt(dCost)} CZK/day, value ${dValue >= 0 ? '+' : ''}${fmtInt(dValue)} CZK/day`;
+  const cap = (c: Confidence, kind: 'rev' | 'pos'): Confidence => {
+    let r = c;
+    if (bs.n < 5) r = clampConf(r, kind === 'rev' ? 'medium' : 'low');
+    if (as.n < 7) r = clampConf(r, kind === 'rev' ? 'medium' : 'low');
+    return r;
+  };
+  const ciOk = bs.pnoHi !== null && bs.pnoHi <= t * 2;
+
+  // A budget-only change can only explain a result if the budget was actually binding and spend followed it.
+  if (budgetOnly && moved) {
+    if (budgetUp && dCost <= 0) return mk('neutral', null, `Budget was raised but spend did not follow (${spend}; utilisation ${as.util !== null ? Math.round(as.util * 100) + '%' : 'n/a'} → ${bs.util !== null ? Math.round(bs.util * 100) + '%' : 'n/a'}). The budget was not the constraint, so the change in results is not attributable to it.`);
+    if (!budgetUp && dCost >= 0) return mk('neutral', null, `Budget was cut but spend did not fall (${spend}). The new budget was above actual spend, so the change in results is not attributable to it.`);
+  }
+  if (budgetOnly && !moved) return mk('neutral', null, `Budget changed but spend stayed flat (${spend}) — the budget was not binding.`);
+
+  if (dCost > 0 && moved) {
+    if (marginalBad || (badLevel && bp > ap * 1.1)) {
+      return mk('revert', cap(marginalBad && badLevel ? 'high' : 'medium', 'rev'), `${spend}; PNO ${fmtPno(ap)} → ${fmtPno(bp)}; ${mTxt}.`);
+    }
+    if (marginalGood || (weakGood && mroas !== null && mroas >= be * 0.9)) {
+      const c: Confidence = marginalGood && !lumpy ? 'high' : weakGood && !lumpy && ciOk ? 'medium' : 'low';
+      return mk('positive', cap(c, 'pos'), `${spend}; PNO ${fmtPno(ap)} → ${fmtPno(bp)}; ${mTxt}.`);
+    }
+    if (weakBad && mroas !== null && mroas < be) {
+      return mk('revert', 'low', `${spend}; PNO ${fmtPno(ap)} → ${fmtPno(bp)}; ${mTxt}.`);
+    }
+    return mk('neutral', null, `${spend}; PNO ${fmtPno(ap)} → ${fmtPno(bp)}${mTxt ? '; ' + mTxt : ''}. Not distinguishable from noise.`);
+  }
+  if (dCost < 0 && moved) {
+    if (mroas !== null && mroas < be * 0.8) {
+      const c: Confidence = ci && ci[1] < be ? 'medium' : 'low';
+      const what = dValue >= 0 ? `Spend fell ${fmtInt(-dCost)} CZK/day while value rose ${fmtInt(dValue)} CZK/day` : `Spend cut ${fmtInt(-dCost)} CZK/day removed only ${fmtInt(-dValue)} CZK/day of value`;
+      return mk('positive', cap(c, 'pos'), `${what} (${mTxt}) — the removed spend was below break-even.`);
+    }
+    if (mroas !== null && ci && ci[0] >= be * 1.2 && ap <= t) {
+      return mk('revert', 'medium', `Spend cut ${fmtInt(-dCost)} CZK/day lost ${fmtInt(-dValue)} CZK/day of value (${mTxt}) — the removed spend was profitable.`);
+    }
+    return mk('neutral', null, `${spend}; PNO ${fmtPno(ap)} → ${fmtPno(bp)}.`);
+  }
+  if (weakGood && ap > t * 1.15) {
+    const c: Confidence = goodLevel && as.pnoLo !== null && as.pnoLo > t && !lumpy ? 'high' : !lumpy && ciOk ? 'medium' : 'low';
+    return mk('positive', cap(c, 'pos'), `Same spend level, PNO ${fmtPno(ap)} → ${fmtPno(bp)}${fmtPnoRange(bs)}.${lumpy ? ' Few orders / one dominant day — treat as indicative.' : ''}`);
+  }
+  if (weakBad && bp > ap * 1.3) {
+    return mk('revert', badLevel ? 'medium' : 'low', `Same spend level, PNO ${fmtPno(ap)} → ${fmtPno(bp)}${fmtPnoRange(bs)}.`);
+  }
+  return mk('neutral', null, `PNO ${fmtPno(ap)} → ${fmtPno(bp)}; no clear effect.`);
+}
+
+function buildTransitions(
+  regimes: Regime[],
+  clusters: Cluster[],
+  events: LedgerEvent[],
+  valuePoor: boolean,
+  t: number,
+  seed: number
+): Transition[] {
+  const out: Transition[] = [];
+  for (let i = 1; i < regimes.length; i++) {
+    const B = regimes[i];
+    if (B.clusterIdx < 0) continue;
+    let A: Regime | null = null;
+    for (let j = i - 1; j >= 0; j--) {
+      if (regimes[j].evaluable) {
+        A = regimes[j];
+        break;
+      }
+    }
+    if (!A) continue;
+    const between = clusters.slice(A.clusterIdx + 1, B.clusterIdx + 1);
+    if (between.length === 0) continue;
+    out.push(judgeTransition(A, B, between, i === regimes.length - 1, events, valuePoor, t, seed + i * 7919));
+  }
+  // Current evidence beats stale evidence: a "bad" early result whose setting is still in force but has
+  // since delivered good results was ramp-up / learning, not a harmful change.
+  for (const tr of out) {
+    if (tr.verdict !== 'revert' || !tr.stillActive) continue;
+    const later = regimes.filter((r) => r.index > tr.to.index && r.days.length >= 5);
+    const L = later.length ? later[later.length - 1] : null;
+    if (!L) continue;
+    const ok = valuePoor
+      ? L.stats.costPerConv !== null && tr.from.stats.costPerConv !== null && L.stats.costPerConv <= 1.5 * tr.from.stats.costPerConv
+      : L.stats.pno <= t;
+    if (ok) {
+      tr.verdict = 'neutral';
+      tr.confidence = null;
+      tr.reason += ` Superseded: the setting is still in force and a later period (${L.start} → ${L.end}) delivered ${valuePoor ? 'normal cost per conversion' : 'PNO ' + fmtPno(L.stats.pno)}, so the early result was most likely ramp-up/learning.`;
+    }
+  }
+  return out;
+}
+// ============================================================================
+// ENGINE · PART D — scorecard, account view, findings (the action plan)
+// ============================================================================
+
+type Tier = 'now' | 'week' | 'wait' | 'reuse' | 'avoid' | 'info';
+
+interface Finding {
+  id: string;
+  tier: Tier;
+  campaign: string | null;
+  title: string;
+  plain: string;
+  numbers: string[];
+  doThis: string;
+  rule: string;
+  confidence: Confidence | null;
+  impact: number; // CZK, used for ranking inside a tier
+}
+
+interface CampaignView {
+  campaign: string;
+  state: string | null;
+  type: string | null;
+  bidType: string | null;
+  troasNow: number | null;
+  budgetNow: number | null;
+  valuePoor: boolean;
+  activeRecently: boolean;
+  daily: DayAgg[];
+  clusters: Cluster[];
+  regimes: Regime[];
+  transitions: Transition[];
+  win: Stats; // scorecard window (mature days)
+  all: Stats; // whole period (mature days)
+  latest: { n: number; cost: number; value: number }; // lag-window days (not final)
+  excess: number; // cost − target × value inside the window
+  beCpc: number | null;
+  cpcHeadroom: number | null;
+  microShare: number | null; // share of conversions that are not purchases (needs conversion-action file)
+  freshClusters: Cluster[];
+  decisionDate: string | null;
+}
+
+interface WeeklyRow {
+  start: string;
+  end: string;
+  cost: number;
+  value: number;
+  conv: number;
+  pno: number;
+  roas: number | null;
+  immature: boolean;
+}
+
+interface BundleDay {
+  day: string;
+  campaigns: string[];
+  spendShare: number;
+}
+
+interface Params {
+  target: number;
+  lag: number;
+  windowDays: number;
+}
+
+interface Inputs {
+  perf: PerfRow[];
+  actions: ConvActionRow[] | null;
+  campaigns: CampaignInfo[] | null;
+  ledger: LedgerEntry[];
+}
+
+interface Analysis {
+  params: Params;
+  minDay: string;
+  maxDay: string;
+  matureEnd: string;
+  windowStart: string;
+  campaigns: CampaignView[];
+  account: {
+    cost: number;
+    value: number;
+    pno: number;
+    roas: number | null;
+    excess: number;
+    worst: { campaign: string; pno: number; roas: number | null } | null;
+    exWorstPno: number | null;
+  };
+  weekly: WeeklyRow[];
+  findings: Finding[];
+  bundles: BundleDay[];
+  dayChanges: DayChange[];
+  warnings: string[];
+}
+
+const TIER_ORDER: Tier[] = ['now', 'week', 'wait', 'reuse', 'avoid', 'info'];
+const CONF_RANK: Record<Confidence, number> = { high: 3, medium: 2, low: 1 };
+
+function shortName(c: string): string {
+  return c.replace(/^D-(SEA|SHO):\s*/, '').replace(/^PMax:\s*D-(SEA|SHO):\s*/, 'PMax: ');
+}
+
+function pctInt(x: number | null): string {
+  return x === null || !Number.isFinite(x) ? 'n/a' : Math.round(x * 100) + '%';
+}
+
+function leverToText(kind: LeverKind, v: LeverVal | undefined): string {
+  if (v === undefined) return 'unknown';
+  if (kind === 'budget') return typeof v === 'number' ? fmtInt(v) + ' CZK/day' : 'unknown';
+  if (kind === 'troas') return v === null ? 'no target ROAS' : fmtRoasPct(v);
+  if (kind === 'aimax') return v ? 'AI Max ON' : 'AI Max OFF';
+  return String(v);
+}
+
+function lastEventDay(events: LedgerEvent[], campaign: string, kind: LeverKind): string | null {
+  let d: string | null = null;
+  for (const e of events) if (e.campaign === campaign && e.kind === kind) d = e.day;
+  return d;
+}
+
+// ============================================================================
+// analyze()
+// ============================================================================
+
+function analyze(inputs: Inputs, params: Params): Analysis {
+  const t = params.target;
+  const warnings: string[] = [];
+  const { perf } = inputs;
+  const minDay = perf.reduce((m, r) => (r.date < m ? r.date : m), perf[0].date);
+  const maxDay = perf.reduce((m, r) => (r.date > m ? r.date : m), perf[0].date);
+  const matureEnd = addDays(maxDay, -params.lag);
+  let windowStart = addDays(matureEnd, -(params.windowDays - 1));
+  if (windowStart < minDay) windowStart = minDay;
+
+  const info = new Map<string, CampaignInfo>();
+  (inputs.campaigns ?? []).forEach((c) => info.set(c.campaign, c));
+  const known = new Set(perf.map((r) => r.campaign));
+  const events = extractEvents(inputs.ledger, known);
+  const dayChanges = buildDayChanges(events);
+  const clustersBy = buildClusters(dayChanges);
+  const dailyBy = buildDailyByCampaign(perf, inputs.actions, events, info);
+
+  // ---- coverage checks ------------------------------------------------------
+  const ledgerMin = inputs.ledger.reduce<string | null>((m, e) => (m === null || e.day < m ? e.day : m), null);
+  if (ledgerMin && ledgerMin > addDays(minDay, 3)) {
+    warnings.push(`Change history starts ${ledgerMin}, performance data starts ${minDay}. Changes before ${ledgerMin} are invisible, so the oldest regime may hide undocumented changes.`);
+  }
+  if (known.size <= 1) warnings.push('The performance export contains only one campaign. Re-export without a campaign filter — the account-level view and most findings need all campaigns.');
+  const unknownLedger = new Set(events.map((e) => e.campaign).filter((c) => !known.has(c)));
+  if (unknownLedger.size > 0) {
+    warnings.push(`${unknownLedger.size} campaign(s) in the change history have no rows in the performance export (paused/removed or filtered out): ${Array.from(unknownLedger).slice(0, 4).map(shortName).join(', ')}${unknownLedger.size > 4 ? ', …' : ''}.`);
+  }
+  if (!inputs.actions) warnings.push('No conversion-action file: purchases vs. micro-conversions (calls, directions, store visits) cannot be separated. Value-based PNO/ROAS is still valid.');
+  if (!inputs.campaigns) warnings.push('No campaign table: budgets before the first logged budget change and current bidding settings are unknown.');
+  if (inputs.campaigns) {
+    known.forEach((c) => {
+      const be2 = budgetEvents(events, c);
+      const ci = info.get(c);
+      if (be2.length && ci?.budget != null) {
+        const last = be2[be2.length - 1].to as number;
+        if (Math.abs(last / ci.budget - 1) > 0.02) warnings.push(`Budget mismatch for "${shortName(c)}": change history ends at ${fmtInt(last)}, campaign table says ${fmtInt(ci.budget)}.`);
+      }
+    });
+  }
+
+  // ---- per-campaign view ------------------------------------------------------
+  const views: CampaignView[] = [];
+  let seed = 1000;
+  dailyBy.forEach((daily, campaign) => {
+    seed += 17;
+    const ci = info.get(campaign);
+    const clusters = clustersBy.get(campaign) ?? [];
+    const matureDays = daily.filter((d) => d.date <= matureEnd);
+    const totalConv = sumOf(matureDays.map((d) => d.conv));
+    const totalVal = sumOf(matureDays.map((d) => d.value));
+    const valuePoor = totalConv >= 50 && totalVal / totalConv < 50;
+    const regimes = buildRegimes(campaign, daily, clusters, dayChanges, events, matureEnd, seed);
+    const transitions = buildTransitions(regimes, clusters, events, valuePoor, t, seed * 3);
+    const winDays = matureDays.filter((d) => d.date >= windowStart);
+    const rng = mulberry32(seed + 5);
+    const win = computeStats(winDays, rng);
+    const all = computeStats(matureDays, rng);
+    const lagDays = daily.filter((d) => d.date > matureEnd);
+    const fresh = clusters.filter((c) => c.end >= addDays(maxDay, -13));
+    const lastEnd = clusters.length ? clusters[clusters.length - 1].end : null;
+    const budgetEv = budgetEvents(events, campaign);
+    const budgetNow = ci?.budget ?? (budgetEv.length ? (budgetEv[budgetEv.length - 1].to as number) : null);
+    const beCpc = win.vpc !== null ? t * win.vpc : null;
+    const microShare = inputs.actions && win.conv > 0 && win.purch !== null ? Math.max(0, 1 - win.purch / win.conv) : null;
+    views.push({
+      campaign,
+      state: daily[daily.length - 1] ? perf.filter((r) => r.campaign === campaign).slice(-1)[0]?.state ?? ci?.state ?? null : null,
+      type: perf.find((r) => r.campaign === campaign)?.type ?? ci?.type ?? null,
+      bidType: ci?.bidType ?? null,
+      troasNow: (lastLeverTo(events, campaign, 'troas') as number | null | undefined) ?? ci?.troas ?? null,
+      budgetNow,
+      valuePoor,
+      activeRecently: daily.some((d) => d.date > addDays(maxDay, -3) && d.cost > 0),
+      daily, clusters, regimes, transitions, win, all,
+      latest: { n: lagDays.length, cost: sumOf(lagDays.map((d) => d.cost)), value: sumOf(lagDays.map((d) => d.value)) },
+      excess: win.cost - t * win.value,
+      beCpc,
+      cpcHeadroom: beCpc !== null && win.cpc ? beCpc / win.cpc - 1 : null,
+      microShare,
+      freshClusters: fresh,
+      decisionDate: fresh.length && lastEnd ? addDays(lastEnd, 14) : null
+    });
+  });
+  views.sort((a, b) => b.win.cost - a.win.cost);
+
+  // ---- account ---------------------------------------------------------------
+  const scored = views.filter((v) => !v.valuePoor && v.win.n > 0);
+  const aCost = sumOf(scored.map((v) => v.win.cost));
+  const aValue = sumOf(scored.map((v) => v.win.value));
+  const worst = scored.length ? scored.reduce((m, v) => (v.excess > m.excess ? v : m), scored[0]) : null;
+  const exCost = worst ? aCost - worst.win.cost : null;
+  const exVal = worst ? aValue - worst.win.value : null;
+  const account = {
+    cost: aCost, value: aValue,
+    pno: aValue > 0 ? aCost / aValue : Infinity,
+    roas: aCost > 0 ? aValue / aCost : null,
+    excess: aCost - t * aValue,
+    worst: worst && worst.excess > 0 ? { campaign: worst.campaign, pno: worst.win.pno, roas: worst.win.roas } : null,
+    exWorstPno: worst && exCost !== null && exVal !== null && exVal > 0 ? exCost / exVal : null
+  };
+
+  // ---- weekly (blocks of 7 days counted back from the last day) ------------------
+  const valuePoorSet = new Set(views.filter((v) => v.valuePoor).map((v) => v.campaign));
+  const weekly: WeeklyRow[] = [];
+  const totalDays = daysBetween(minDay, maxDay) + 1;
+  const nWeeks = Math.floor(totalDays / 7);
+  for (let k = nWeeks - 1; k >= 0; k--) {
+    const end = addDays(maxDay, -7 * k);
+    const start = addDays(end, -6);
+    const rows = perf.filter((r) => r.date >= start && r.date <= end && !valuePoorSet.has(r.campaign));
+    const cost = sumOf(rows.map((r) => r.cost));
+    const value = sumOf(rows.map((r) => r.value));
+    weekly.push({ start, end, cost, value, conv: sumOf(rows.map((r) => r.conv)), pno: value > 0 ? cost / value : Infinity, roas: cost > 0 ? value / cost : null, immature: end > matureEnd });
+  }
+
+  // ---- bundle days (many campaigns changed at once → confounded readings) ---------
+  const bundles: BundleDay[] = [];
+  const changeDays = new Map<string, Set<string>>();
+  clustersBy.forEach((list, c) => {
+    list.forEach((cl) => {
+      for (let d = cl.start; d <= cl.end; d = addDays(d, 1)) {
+        const s = changeDays.get(d) ?? new Set<string>();
+        s.add(c);
+        changeDays.set(d, s);
+      }
+    });
+  });
+  changeDays.forEach((set, day) => {
+    if (day < addDays(maxDay, -30)) return;
+    const dayRows = perf.filter((r) => r.date === day);
+    const tot = sumOf(dayRows.map((r) => r.cost));
+    const ch = sumOf(dayRows.filter((r) => set.has(r.campaign)).map((r) => r.cost));
+    if (set.size >= 3 && tot > 0 && ch / tot >= 0.6) bundles.push({ day, campaigns: Array.from(set), spendShare: ch / tot });
+  });
+  bundles.sort((a, b) => (a.day < b.day ? 1 : -1));
+
+  const findings = buildFindings(views, events, dayChanges, bundles, params, maxDay, inputs.actions !== null);
+
+  return {
+    params, minDay, maxDay, matureEnd, windowStart, campaigns: views, account, weekly,
+    findings, bundles, dayChanges, warnings
+  };
+}
+
+// ============================================================================
+// Findings
+// ============================================================================
+
+function buildFindings(
+  views: CampaignView[],
+  events: LedgerEvent[],
+  dayChanges: DayChange[],
+  bundles: BundleDay[],
+  params: Params,
+  maxDay: string,
+  haveActions: boolean
+): Finding[] {
+  const t = params.target;
+  const be = 1 / t;
+  const W = params.windowDays;
+  const out: Finding[] = [];
+  const usedTransitions = new Set<Transition>();
+  const stopA = t + 0.05;
+  const stopB = t + 0.15;
+  let seq = 0;
+  const id = (p: string) => `${p}-${++seq}`;
+  const restoredBudget = new Map<string, number>();
+
+  const periodLine = (label: string, r: Regime) =>
+    `${label} ${r.start} → ${r.end} (${r.stats.n} days, budget ${r.stats.budget !== null ? fmtInt(r.stats.budget) : 'n/a'}): PNO ${fmtPno(r.stats.pno)}${fmtPnoRange(r.stats)} · ROAS ${fmtRoas(r.stats.roas)}`;
+
+  for (const v of views) {
+    const cn = shortName(v.campaign);
+    const evaluable = v.regimes.filter((r) => r.evaluable);
+
+    // ---------- NOW: roll back to the best proven setup --------------------------
+    if (!v.valuePoor && evaluable.length >= 2) {
+      const L = evaluable[evaluable.length - 1];
+      const earlier = evaluable.filter((r) => r.index < L.index && r.days.length >= 5 && r.stats.pno <= t);
+      const G = earlier.length ? earlier.reduce((m, r) => (r.stats.pno < m.stats.pno ? r : m), earlier[0]) : null;
+      const bad = L.stats.pno > t * 1.15 && ((L.stats.pnoLo !== null && L.stats.pnoLo > t) || L.stats.pno > t * 1.5);
+      if (G && bad && v.win.pno > t * 1.15 && v.excess > 500 && v.activeRecently) {
+        const fresh = v.freshClusters.length > 0;
+        const parts: string[] = [];
+        const budgetCur = v.budgetNow;
+        let hedge: number | null = null;
+        if (G.stats.budget !== null && budgetCur !== null && budgetCur > G.stats.budget * 1.15) {
+          hedge = fresh ? Math.round((G.stats.budget * 1.5) / 10) * 10 : Math.round(G.stats.budget / 10) * 10;
+          restoredBudget.set(v.campaign, hedge);
+          parts.push(`Daily budget ${fmtInt(budgetCur)} → ${fmtInt(hedge)} CZK${fresh ? ` (proven level was ${fmtInt(G.stats.budget)}; the extra 50 % keeps the newest test alive)` : ''}`);
+        }
+        (['troas', 'bidstrat', 'aimax'] as LeverKind[]).forEach((k) => {
+          const cur = k === 'troas' ? v.troasNow : lastLeverTo(events, v.campaign, k);
+          const was = G.levers[k];
+          const le = lastEventDay(events, v.campaign, k);
+          const isFresh = le !== null && le >= addDays(maxDay, -13);
+          if (was === undefined || cur === undefined || isFresh) return;
+          const same = k === 'aimax' ? Boolean(cur) === Boolean(was) : sameLever(cur as LeverVal, was);
+          if (!same) parts.push(`${k === 'troas' ? 'Target ROAS' : k === 'bidstrat' ? 'Bidding' : 'AI Max'}: ${leverToText(k, cur as LeverVal)} → ${leverToText(k, was)}`);
+        });
+        const evid = v.transitions.filter((tr) => tr.verdict === 'revert' && tr.stillActive && tr.to.index > G.index && tr.to.index <= L.index && (tr.confidence === 'high' || tr.confidence === 'medium'));
+        evid.forEach((tr) => usedTransitions.add(tr));
+        const conf: Confidence = evid.some((tr) => tr.confidence === 'high') ? 'high' : 'medium';
+        out.push({
+          id: id('now'), tier: 'now', campaign: v.campaign,
+          title: `${cn}: roll back to the setup that worked (${G.start} → ${G.end})`,
+          plain: `Over the last ${W} days it spent ${fmtInt(v.win.cost)} CZK for ${fmtInt(v.win.value)} CZK of sales — PNO ${fmtPno(v.win.pno)}, ROAS ${fmtRoas(v.win.roas)} against your ${Math.round(t * 100)}% / ${be.toFixed(2)} target. That is about ${fmtInt(v.excess)} CZK more than the target allows.`,
+          numbers: [
+            periodLine('Best proven period:', G),
+            periodLine('Latest evaluated period:', L),
+            ...evid.map((tr) => `${tr.clusterStart}: ${tr.changes.join(' · ')} → ${tr.reason}`),
+            ...(fresh && v.freshClusters.length ? [`Newer changes (${v.freshClusters.map((c) => c.start).join(', ')}) are too fresh to judge — see the "hands off" item.`] : [])
+          ],
+          doThis: parts.length ? parts.join(' · ') : `Undo the changes made after ${G.end}: ${Array.from(new Set(v.clusters.filter((c) => c.start > G.end).flatMap((c) => c.changes))).slice(0, 5).join('; ')}.`,
+          rule: `Re-check after 14 days. Step the budget up again only in steps of ≤30 % and keep a step only if the extra spend returns ROAS ≥ ${be.toFixed(2)} (break-even for PNO ${Math.round(t * 100)}%).`,
+          confidence: conf, impact: v.excess
+        });
+      }
+    }
+
+    // ---------- NOW: chronic loser → pause (a fresh test is handled by the "hands off" item) ----
+    const chronic = !v.valuePoor && v.all.cost >= 1500 && v.all.pno > 2 * t && !v.regimes.some((r) => r.days.length >= 5 && r.stats.pno <= t);
+    if (chronic && v.activeRecently && v.freshClusters.length === 0) {
+      const rc = v.latest.n > 0 ? v.latest.cost / v.latest.n : v.all.cpd;
+      out.push({
+        id: id('now'), tier: 'now', campaign: v.campaign,
+        title: `${cn}: pause it`,
+        plain: `Over the whole period it spent ${fmtInt(v.all.cost)} CZK for ${fmtInt(v.all.value)} CZK of sales — PNO ${fmtPno(v.all.pno)}, ROAS ${fmtRoas(v.all.roas)}. No period with any setup reached your ${Math.round(t * 100)}% target.`,
+        numbers: v.regimes.filter((r) => r.days.length >= 3).slice(-4).map((r) => periodLine(r.changes.length ? r.changes.slice(0, 2).join(' · ') + ':' : 'Baseline:', r)),
+        doThis: `Pause the campaign (current run-rate about ${fmtInt(rc)} CZK/day). Relaunch only as a capped test with a written success rule.`,
+        rule: `Relaunch condition: a test of ≥ 7 days at PNO ≤ ${Math.round(t * 100)}%.`,
+        confidence: v.all.n >= 14 ? 'medium' : 'low', impact: rc * W
+      });
+    }
+
+    // ---------- WEEK: rank-limited winner → scale via bids/targets -----------------
+    if (!v.valuePoor && v.win.n >= 14 && v.win.pno <= 0.85 * t && (v.win.lostRank ?? 0) >= 0.2 && (v.win.util === null || v.win.util < 0.85) && v.win.value > 0) {
+      const surplus = t * v.win.value - v.win.cost;
+      const hasTroas = v.troasNow !== null || /roas/i.test(v.bidType ?? '');
+      const manual = /manual|cpc \(enhanced\)/i.test(v.bidType ?? '');
+      const how = hasTroas
+        ? `Lower the target ROAS in steps of ~10 % (now ${v.troasNow !== null ? Math.round(v.troasNow * 100) + '%' : 'set'}; do not go below ${Math.round(be * 100)} %, the break-even).`
+        : manual
+          ? 'Raise max CPC by 10–15 % on the keywords that already convert.'
+          : 'Make bidding more aggressive (lower the target / raise bids) in small steps.';
+      const waitTxt = v.decisionDate ? ` Start after ${v.decisionDate} — recent changes are still being read.` : '';
+      out.push({
+        id: id('week'), tier: 'week', campaign: v.campaign,
+        title: `${cn}: grow it through bids/targets — not budget`,
+        plain: `PNO ${fmtPno(v.win.pno)} (ROAS ${fmtRoas(v.win.roas)}) against a ${Math.round(t * 100)}% target leaves about ${fmtInt(surplus)} CZK of headroom over ${W} days. It loses ${pctInt(v.win.lostRank)} of impressions to ad rank but only ${pctInt(v.win.lostBudget)} to budget, and uses ${pctInt(v.win.util)} of its budget — so more budget will not bring more traffic.`,
+        numbers: [
+          v.beCpc !== null && v.win.cpc !== null ? `Break-even CPC at PNO ${Math.round(t * 100)}%: ${v.beCpc.toFixed(2)} vs actual ${v.win.cpc.toFixed(2)} (headroom ${v.cpcHeadroom !== null ? (v.cpcHeadroom >= 0 ? '+' : '') + Math.round(v.cpcHeadroom * 100) + '%' : 'n/a'})` : 'CPC data unavailable',
+          `Last ${W} days: cost ${fmtInt(v.win.cost)} · value ${fmtInt(v.win.value)} · ${v.win.n} days`
+        ],
+        doThis: how + waitTxt,
+        rule: `Run it as a 50/50 campaign experiment for 14 days. Stop-loss: 7-day PNO > ${Math.round(stopA * 100)}% → roll back. Keep it only if the extra spend returns ROAS ≥ ${be.toFixed(2)}.`,
+        confidence: 'medium', impact: surplus
+      });
+    }
+
+    // ---------- WEEK: budget-bound winner → raise the budget in steps ----------------
+    {
+      const lastEval = evaluable.length ? evaluable[evaluable.length - 1] : null;
+      const rankLimited = (v.win.lostRank ?? 0) >= 0.2 && (v.win.util === null || v.win.util < 0.85);
+      const budgetBound = (v.win.lostBudget ?? 0) >= 0.1 || (v.win.util !== null && v.win.util >= 0.95);
+      if (!v.valuePoor && !rankLimited && budgetBound && v.win.n >= 14 && v.win.pno <= 0.85 * t && v.win.value > 0 && (!lastEval || lastEval.stats.pno <= t) && v.budgetNow !== null) {
+        const surplus = t * v.win.value - v.win.cost;
+        const next = Math.round((v.budgetNow * 1.2) / 10) * 10;
+        const waitTxt = v.decisionDate ? ` Start after ${v.decisionDate} — recent changes are still being read.` : '';
+        out.push({
+          id: id('week'), tier: 'week', campaign: v.campaign,
+          title: `${cn}: it is budget-bound and profitable — raise the budget in steps`,
+          plain: `PNO ${fmtPno(v.win.pno)} (ROAS ${fmtRoas(v.win.roas)}) against a ${Math.round(t * 100)}% target, and it spends ${pctInt(v.win.util)} of its budget${v.win.lostBudget !== null ? `, losing ${pctInt(v.win.lostBudget)} of impressions to budget` : ''}. About ${fmtInt(surplus)} CZK of headroom over ${W} days.`,
+          numbers: [`Last ${W} days: cost ${fmtInt(v.win.cost)} · value ${fmtInt(v.win.value)} · ${v.win.n} days`, `Current daily budget ${fmtInt(v.budgetNow)} CZK`],
+          doThis: `Raise the daily budget ${fmtInt(v.budgetNow)} → ${fmtInt(next)} CZK (+20 %), one step, no other change in the same campaign.${waitTxt}`,
+          rule: `Read after 7–14 days. Keep the step if the extra spend returns ROAS ≥ ${be.toFixed(2)}; otherwise go back. Next step only after a clean read.`,
+          confidence: 'medium', impact: surplus
+        });
+      }
+    }
+
+    // ---------- WEEK: micro-conversions mixed into conversion counts ---------------
+    if (haveActions && !v.valuePoor && v.microShare !== null && v.microShare >= 0.25 && v.win.conv >= 20) {
+      out.push({
+        id: id('week'), tier: 'week', campaign: v.campaign,
+        title: `${cn}: micro-conversions are mixed into the conversion counts`,
+        plain: `${pctInt(v.microShare)} of this campaign's conversions in the last ${W} days are not purchases (calls, directions, store visits). Conversions, CPA and conversion rate in Ads are inflated; value-based PNO/ROAS stays correct.`,
+        numbers: [`Conversions ${v.win.conv.toFixed(1)}, of which purchases ${v.win.purch !== null ? v.win.purch.toFixed(1) : 'n/a'}`],
+        doThis: 'In Goals, keep Purchase as the only primary action for this campaign; set calls / directions / store visits to secondary.',
+        rule: 'Judge the campaign on value-based PNO / ROAS only.',
+        confidence: 'high', impact: 0
+      });
+    }
+
+    // ---------- WEEK: value-poor (micro-conversion) campaigns ------------------------
+    if (v.valuePoor) {
+      const regs = v.regimes.filter((r) => r.days.length >= 5 && r.stats.costPerConv !== null);
+      const best = regs.length ? regs.reduce((m, r) => ((r.stats.costPerConv as number) < (m.stats.costPerConv as number) ? r : m), regs[0]) : null;
+      const worstR = regs.length ? regs.reduce((m, r) => ((r.stats.costPerConv as number) > (m.stats.costPerConv as number) ? r : m), regs[0]) : null;
+      out.push({
+        id: id('week'), tier: 'week', campaign: v.campaign,
+        title: `${cn}: no real value on its conversions — judge it by cost per conversion`,
+        plain: `Conversions here are worth ~${fmtRoas(v.all.conv > 0 ? v.all.value / v.all.conv : null)} CZK each (directions, calls, store visits), so PNO/ROAS (${fmtPno(v.win.pno)} / ${fmtRoas(v.win.roas)}) say nothing about profitability. It cost ${fmtInt(v.win.cost)} CZK in ${W} days at ${v.win.costPerConv !== null ? v.win.costPerConv.toFixed(1) : 'n/a'} CZK per conversion.`,
+        numbers: [
+          ...(best ? [`Healthiest period: ${best.start} → ${best.end}: ${(best.stats.costPerConv as number).toFixed(1)} CZK per conversion, ${best.stats.convPd.toFixed(0)} conversions/day`] : []),
+          ...(worstR && worstR !== best ? [`Worst period: ${worstR.start} → ${worstR.end}: ${(worstR.stats.costPerConv as number).toFixed(1)} CZK per conversion, ${worstR.stats.convPd.toFixed(1)} conversions/day`] : [])
+        ],
+        doThis: 'Agree with the client what a store visit / directions click is worth. Until then keep Maximize conversions with a daily cap and never use value-based bidding or a target ROAS on 1-CZK conversions.',
+        rule: best ? `Treat cost per conversion above ${((best.stats.costPerConv as number) * 2.5).toFixed(0)} CZK (2.5× the healthy period) as a signal to roll the last change back.` : 'Set a cost-per-conversion ceiling once you have a healthy period.',
+        confidence: 'medium', impact: 0
+      });
+    }
+
+    // ---------- WAIT: fresh changes ---------------------------------------------------
+    if (v.freshClusters.length > 0 && v.decisionDate) {
+      const first = v.freshClusters[0];
+      const lastFresh = v.freshClusters[v.freshClusters.length - 1];
+      const prior: string[] = [];
+      const seen = new Set<LeverKind>();
+      for (const c of v.freshClusters) {
+        (Object.keys(c.levers) as LeverKind[]).forEach((k) => {
+          if (seen.has(k)) return;
+          seen.add(k);
+          const lc = c.levers[k]!;
+          if (k === 'budget') {
+            const rb = restoredBudget.get(v.campaign);
+            prior.push(rb !== undefined ? `budget ${fmtInt(rb)} (see the roll-back item)` : `budget ${leverToText('budget', lc.from)}`);
+          } else if (k === 'aimax') prior.push(leverToText('aimax', lc.from === null ? false : lc.from));
+          else prior.push(`${k === 'troas' ? 'target ROAS' : 'bidding'} ${leverToText(k, lc.from)}`);
+        });
+      }
+      const sinceMature = v.regimes.length ? v.regimes[v.regimes.length - 1] : null;
+      const since = sinceMature && sinceMature.start > lastFresh.end ? sinceMature : null;
+      const beforeR = [...v.regimes].reverse().find((r) => r.end < first.start && r.evaluable) ?? null;
+      const beforeTxt = beforeR
+        ? v.valuePoor
+          ? `Period before the first fresh change (${beforeR.start} → ${beforeR.end}): ${beforeR.stats.costPerConv !== null ? beforeR.stats.costPerConv.toFixed(1) : 'n/a'} CZK per conversion, ${beforeR.stats.convPd.toFixed(1)} conversions/day`
+          : `Period before the first fresh change (${beforeR.start} → ${beforeR.end}): PNO ${fmtPno(beforeR.stats.pno)} · ROAS ${fmtRoas(beforeR.stats.roas)}`
+        : `No evaluable period before the first fresh change (${first.start}).`;
+      const healthyCpc = v.valuePoor ? (() => {
+        const rs = v.regimes.filter((r) => r.days.length >= 5 && r.stats.costPerConv !== null);
+        return rs.length ? Math.min(...rs.map((r) => r.stats.costPerConv as number)) : null;
+      })() : null;
+      const restored = restoredBudget.get(v.campaign);
+      const ruleTxt = chronic
+        ? `On ${v.decisionDate}: PNO over the 14 days > ${Math.round(stopA * 100)}% → pause the campaign (it has not reached ${Math.round(t * 100)}% in any period so far). If PNO is already > ${Math.round(stopB * 100)}% with a meaningful number of clicks before that date → pause immediately.`
+        : v.valuePoor
+          ? `On ${v.decisionDate}: ${healthyCpc !== null ? `cost per conversion > ${(healthyCpc * 2.5).toFixed(0)} CZK (2.5× the healthy period) or conversions/day below 60 % of the healthy period` : 'cost per conversion more than 2.5× the pre-change level'} → go back to ${prior.length ? prior.join(', ') : 'the previous settings'}.`
+          : `On ${v.decisionDate}: PNO over the 14 days > ${Math.round(stopA * 100)}% → go back to ${prior.length ? prior.join(', ') : 'the previous settings'}. If PNO is already > ${Math.round(stopB * 100)}% with a meaningful number of clicks before that date → roll back immediately.`;
+      out.push({
+        id: id('wait'), tier: 'wait', campaign: v.campaign,
+        title: `${cn}: hands off until ${v.decisionDate}`,
+        plain: `Changed ${v.freshClusters.map((c) => c.start.slice(5)).join(', ')}: ${Array.from(new Set(v.freshClusters.flatMap((c) => c.changes))).slice(0, 5).join('; ')}. Conversions arrive with a lag and smart bidding needs 7–14 days to settle, so the result cannot be read yet.`,
+        numbers: [
+          since && since.stats.n > 0 ? `Mature days since the change: ${since.stats.n}, PNO ${fmtPno(since.stats.pno)} (noisy)` : 'No mature days since the last change yet.',
+          `Latest days (not final): ${v.latest.n} day(s), cost ${fmtInt(v.latest.cost)}, value ${fmtInt(v.latest.value)}`,
+          beforeTxt
+        ],
+        doThis: restored !== undefined
+          ? `Apart from the budget step in the roll-back item, change nothing in this campaign until ${v.decisionDate}.`
+          : `Do not change anything else in this campaign until ${v.decisionDate}.`,
+        rule: ruleTxt,
+        confidence: null, impact: v.win.cost
+      });
+    }
+  }
+
+  // ---------- REUSE: positive transitions -------------------------------------------------
+  const reuse: Finding[] = [];
+  for (const v of views) {
+    const cn = shortName(v.campaign);
+    v.transitions.filter((tr) => tr.verdict === 'positive' && tr.confidence !== null).forEach((tr) => {
+      if (tr.changes.every((c) => /^Budget/.test(c)) && tr.dCost <= 0) return;
+      if (tr.to.stats.n < 5) return;
+      if (!tr.valuePoor && !(tr.to.stats.pno <= t * 1.15)) return;
+      if (reuse.some((r) => r.campaign === v.campaign && r.title.includes(tr.clusterStart))) return;
+      reuse.push({
+        id: id('reuse'), tier: 'reuse', campaign: v.campaign,
+        title: `${cn}: ${tr.changes.slice(0, 3).join(' · ')} (${tr.clusterStart})`,
+        plain: tr.valuePoor
+          ? `Worked: ${tr.reason}`
+          : tr.to.stats.pno > tr.from.stats.pno
+            ? `Scaled safely: spend ${tr.dCost >= 0 ? '+' : ''}${fmtInt(tr.dCost)} CZK/day and PNO stayed under target (${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}${fmtPnoRange(tr.to.stats)}, ROAS ${fmtRoas(tr.from.stats.roas)} → ${fmtRoas(tr.to.stats.roas)}).`
+            : `Worked: PNO ${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}${fmtPnoRange(tr.to.stats)}, ROAS ${fmtRoas(tr.from.stats.roas)} → ${fmtRoas(tr.to.stats.roas)}.`,
+        numbers: [tr.reason, `Before: ${tr.from.start} → ${tr.from.end} (${tr.from.stats.n} days) · After: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days${tr.lumpy ? ', few orders / one dominant day' : ''})`],
+        doThis: 'Keep this setting, and reuse the pattern on similar campaigns / the next season.',
+        rule: tr.confidence === 'low' ? 'Indicative only (short period, wide interval) — confirm on the next data refresh before copying it.' : 'Re-verify at the next audit; a different season can change the result.',
+        confidence: tr.confidence,
+        impact: Math.max(0, tr.from.stats.cost - t * tr.from.stats.value) / Math.max(1, tr.from.stats.n) * 28
+      });
+    });
+  }
+  reuse.sort((a, b) => CONF_RANK[b.confidence ?? 'low'] - CONF_RANK[a.confidence ?? 'low'] || b.impact - a.impact);
+  out.push(...reuse.slice(0, 6));
+
+  // ---------- AVOID: lessons from reverted/failed changes -----------------------------------
+  const avoid: { f: Finding; key: string; rank: number }[] = [];
+  for (const v of views) {
+    const cn = shortName(v.campaign);
+    v.transitions.filter((tr) => tr.verdict === 'revert' && (tr.confidence === 'high' || tr.confidence === 'medium') && !usedTransitions.has(tr)).forEach((tr) => {
+      const costOver = tr.valuePoor
+        ? Math.max(0, tr.to.stats.cost - (tr.from.stats.costPerConv ?? 0) * tr.to.stats.conv)
+        : Math.max(0, tr.to.stats.cost - t * tr.to.stats.value);
+      const key = v.campaign + '|' + tr.clusters[0].start;
+      avoid.push({
+        key, rank: CONF_RANK[tr.confidence as Confidence] * 1e6 + tr.to.stats.n,
+        f: {
+          id: id('avoid'), tier: 'avoid', campaign: v.campaign,
+          title: `${cn}: ${tr.changes.slice(0, 3).join(' · ')} (${tr.clusterStart}) — don't repeat`,
+          plain: tr.valuePoor
+            ? `It made the campaign far less efficient: ${tr.reason}`
+            : `It cost about ${fmtInt(costOver)} CZK more than the target allowed (PNO ${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}).`,
+          numbers: [tr.reason, `Period: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days)${tr.stillActive ? ' · setting is STILL IN EFFECT' : ' · already undone or changed since'}`],
+          doThis: tr.stillActive ? 'Check whether this setting is still intended — the evidence says it hurt.' : 'Add it to the "do not repeat" list for this account.',
+          rule: 'If you test it again: cap the daily budget, define the stop-loss before launch and test it alone (not in a bundle with other changes).',
+          confidence: tr.confidence, impact: costOver
+        }
+      });
+    });
+  }
+  const bestByKey = new Map<string, { f: Finding; key: string; rank: number }>();
+  avoid.forEach((a) => {
+    const ex = bestByKey.get(a.key);
+    if (!ex || a.rank > ex.rank) bestByKey.set(a.key, a);
+  });
+  out.push(...Array.from(bestByKey.values()).map((a) => a.f).sort((a, b) => b.impact - a.impact).slice(0, 6));
+
+  // ---------- INFO ------------------------------------------------------------------------------
+  dayChanges.filter((d) => d.flaps.length && d.day >= addDays(maxDay, -45)).slice(-4).forEach((d) => {
+    d.flaps.forEach((fl) => {
+      out.push({
+        id: id('info'), tier: 'info', campaign: d.campaign,
+        title: `${shortName(d.campaign)}: ${fl.kind === 'budget' ? 'budget' : 'target ROAS'} changed ${fl.path.length - 1}× on ${d.day}`,
+        plain: `Path: ${fl.path.map((p) => (fl.kind === 'budget' ? fmtInt(Number(p)) : p === null ? 'none' : fmtRoasPct(p))).join(' → ')}. Every change can restart smart-bidding learning and makes the day impossible to evaluate.`,
+        numbers: [], doThis: 'Decide the value first, change once.', rule: '', confidence: null, impact: 0
+      });
+    });
+  });
+  bundles.slice(0, 3).forEach((b) => {
+    out.push({
+      id: id('info'), tier: 'info', campaign: null,
+      title: `${b.day}: ${b.campaigns.length} campaigns changed at once (${Math.round(b.spendShare * 100)}% of that day's spend)`,
+      plain: 'When most of the spend is touched on the same day, the following 14 days cannot be attributed to any single change.',
+      numbers: [b.campaigns.map(shortName).join(' · ')], doThis: 'Change one lever per campaign at a time, or in a staggered order.', rule: '', confidence: null, impact: 0
+    });
+  });
+  const brandViews = views.filter((v) => /brand/i.test(v.campaign) && !v.valuePoor && v.win.cost > 500 && v.win.value > 0);
+  if (brandViews.length >= 2) {
+    const lo = brandViews.reduce((m, v) => (v.win.pno < m.win.pno ? v : m), brandViews[0]);
+    const hi = brandViews.reduce((m, v) => (v.win.pno > m.win.pno ? v : m), brandViews[0]);
+    if (hi.win.pno > 2.5 * lo.win.pno && hi.win.pno > t) {
+      out.push({
+        id: id('info'), tier: 'info', campaign: null,
+        title: `Brand overlap check: ${shortName(hi.campaign)} vs ${shortName(lo.campaign)}`,
+        plain: `Two brand campaigns with very different efficiency: PNO ${fmtPno(hi.win.pno)} vs ${fmtPno(lo.win.pno)}. The weaker one may be buying the same brand queries at a higher price or expanding into weak queries.`,
+        numbers: [], doThis: 'Export search terms for both campaigns and check overlap / negative the expanded queries.', rule: '', confidence: null, impact: 0
+      });
+    }
+  }
+
+  out.sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) || b.impact - a.impact);
+  return out;
+}
+
+// ============================================================================
+// CSV export of the action plan
+// ============================================================================
+
+function findingsToCsv(findings: Finding[]): string {
+  const header = ['Tier', 'Campaign', 'Title', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
+  const rows = findings.map((f) => [f.tier, f.campaign ?? '', f.title, f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
+  return [header, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+}
+// ============================================================================
+// UI
+// ============================================================================
+
+const COLORS = {
+  bg: '#0d0f13',
+  bgPanel: '#14171d',
+  bgPanelRaised: '#1a1e26',
+  border: '#2a2f3a',
+  borderLight: '#383e4c',
+  textPrimary: '#e8e6df',
+  textSecondary: '#9a9689',
+  textMuted: '#67635a',
+  amber: '#d9a441',
+  amberDim: '#8a6b2e',
+  teal: '#3f9c8f',
+  tealDim: '#2a655c',
+  coral: '#c96350',
+  coralDim: '#8a4237',
+  green: '#5a9d6e',
+  blue: '#6b8fc7',
+  blueDim: '#3f5a85'
+};
+
+const FONT_DISPLAY = "'Playfair Display', Georgia, serif";
+const FONT_MONO = "'DM Mono', 'IBM Plex Mono', monospace";
+
+const secondaryButton: CSSProperties = {
+  fontFamily: FONT_MONO,
+  fontSize: 12,
+  padding: '8px 14px',
+  borderRadius: 3,
+  border: `1px solid ${COLORS.border}`,
+  backgroundColor: 'transparent',
+  color: COLORS.textSecondary,
+  cursor: 'pointer'
+};
+
+const panel: CSSProperties = {
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 4,
+  backgroundColor: COLORS.bgPanel,
+  padding: 16
+};
+
+const labelStyle: CSSProperties = {
+  fontFamily: FONT_MONO,
+  fontSize: 11,
+  color: COLORS.textMuted,
+  textTransform: 'uppercase',
+  letterSpacing: '0.05em'
+};
+
+const th: CSSProperties = {
+  textAlign: 'right',
+  padding: '8px 10px',
+  borderBottom: `1px solid ${COLORS.border}`,
+  color: COLORS.textMuted,
+  fontWeight: 400,
+  fontSize: 11,
+  textTransform: 'uppercase',
+  letterSpacing: '0.05em',
+  whiteSpace: 'nowrap'
+};
+const td: CSSProperties = { textAlign: 'right', padding: '8px 10px', borderBottom: `1px solid ${COLORS.border}`, whiteSpace: 'nowrap' };
+
+// ----------------------------------------------------------------------------
+// Export instructions (shown to the user, exactly what to pull from Google Ads)
+// ----------------------------------------------------------------------------
+
+interface ExportSpec {
+  kind: FileKind;
+  n: number;
+  title: string;
+  need: 'required' | 'recommended';
+  usedFor: string;
+  where: string[];
+  columns: string[];
+  optional?: string[];
+  gotchas: string[];
+}
+
+const EXPORT_SPECS: ExportSpec[] = [
+  {
+    kind: 'ledger',
+    n: 1,
+    title: 'Change history',
+    need: 'required',
+    usedFor: 'The timeline of every budget, bidding, target ROAS, AI Max, keyword, negative, asset and status change. Without it nothing can be linked to a cause.',
+    where: [
+      'Google Ads → Campaigns (left menu) → Change history',
+      'Date range: the same 90 days as file 2 (up to 2 years are kept)',
+      'Filters: none — all campaigns, all users, all change types',
+      'Download icon (top right) → .csv'
+    ],
+    columns: ['Date & time', 'User', 'Campaign', 'Ad group', 'Changes'],
+    gotchas: [
+      'The Google Ads interface language must be English — the parser reads the English change wording ("Budget changed from … to …").',
+      'UTF-8 .csv and UTF-16 .csv/.tsv from Ads are both fine.'
+    ]
+  },
+  {
+    kind: 'perf',
+    n: 2,
+    title: 'Campaign × Day performance',
+    need: 'required',
+    usedFor: 'Daily cost, sales value, conversions and lost impression share per campaign. Everything (PNO, ROAS, before/after comparisons) is calculated from this file.',
+    where: [
+      'Google Ads → Campaigns → Insights & reports → Report editor → Custom → Table',
+      'Segments → Time → Day (one row per campaign per day)',
+      'Add the columns below; date range = last 90 days, ending yesterday',
+      'Filters: none. Include paused and removed campaigns',
+      'Download → .csv'
+    ],
+    columns: ['Campaign', 'Campaign state', 'Campaign type', 'Day', 'Conversions', 'Conv. value', 'Clicks', 'Impr.', 'Cost', 'Search lost IS (rank)', 'Search lost IS (budget)', 'Search impr. share'],
+    optional: ['Search lost top IS (rank / budget)', 'Search lost abs. top IS (rank / budget)', 'Search abs. top IS', 'Impr. (Abs. Top) %', 'Currency code'],
+    gotchas: [
+      'Do NOT add Budget to this report — Google Ads cannot combine Budget with the impression-share columns. Budget comes from file 3.',
+      'No filter: with a campaign or type filter the account-level view and most findings are wrong (the tool warns when it finds only one campaign).'
+    ]
+  },
+  {
+    kind: 'campaigns',
+    n: 3,
+    title: 'Campaigns table (budget & bidding)',
+    need: 'required',
+    usedFor: 'Current budget, bid strategy and target ROAS per campaign. Anchors the budget before the first logged change and cross-checks the change history.',
+    where: [
+      'Google Ads → Campaigns → Campaigns table',
+      'Status filter: All (not only Enabled)',
+      'Columns → Modify columns → add the columns below',
+      'Download → .csv'
+    ],
+    columns: ['Campaign', 'Campaign status', 'Budget', 'Bid strategy type', 'Target ROAS', 'Campaign type'],
+    gotchas: ['One snapshot of today — no date segment, no Day.']
+  },
+  {
+    kind: 'convAction',
+    n: 4,
+    title: 'Conversion action × Day × Campaign',
+    need: 'recommended',
+    usedFor: 'Separates real purchases from micro-conversions (calls, directions, store visits) that inflate conversion counts, and flags value-poor campaigns.',
+    where: [
+      'Google Ads → Campaigns → Insights & reports → Report editor → Custom → Table',
+      'Segments → Time → Day, and Segments → Conversions → Conversion action',
+      'Columns below; same 90-day range as file 2; no filters',
+      'Download → .csv'
+    ],
+    columns: ['Campaign', 'Conversion action', 'Day', 'Conversions', 'Conv. value'],
+    gotchas: ['Optional — without it the tool still works on value-based PNO / ROAS but cannot flag micro-conversion problems.']
+  }
+];
+
+const KIND_LABEL: Record<FileKind, string> = {
+  ledger: 'Change history',
+  perf: 'Campaign × Day performance',
+  campaigns: 'Campaigns table',
+  convAction: 'Conversion action × Day'
+};
+
+// ----------------------------------------------------------------------------
+// Small presentational helpers
+// ----------------------------------------------------------------------------
+
+function Chip({ color, dim, children }: { color: string; dim?: string; children: ReactNode }) {
+  return (
+    <span style={{
+      display: 'inline-block', fontFamily: FONT_MONO, fontSize: 11, padding: '2px 8px', borderRadius: 3,
+      border: `1px solid ${dim ?? color}`, color, whiteSpace: 'nowrap'
+    }}>
+      {children}
+    </span>
+  );
+}
+
+function confChip(c: Confidence | null): ReactNode {
+  if (c === null) return null;
+  const color = c === 'high' ? COLORS.green : c === 'medium' ? COLORS.amber : COLORS.textSecondary;
+  return <Chip color={color}>{c} confidence</Chip>;
+}
+
+function pnoColor(pno: number, t: number): string {
+  if (!Number.isFinite(pno)) return COLORS.coral;
+  if (pno <= t) return COLORS.green;
+  if (pno <= t * 1.15) return COLORS.amber;
+  return COLORS.coral;
+}
+
+function pctOrDash(x: number | null | undefined): string {
+  return x === null || x === undefined || !Number.isFinite(x) ? '—' : Math.round(x * 100) + '%';
+}
+
+const TIER_META: Record<Tier, { label: string; sub: string; color: string; dim: string }> = {
+  now: { label: 'Do now', sub: 'Roll back or pause — money is leaking today', color: COLORS.coral, dim: COLORS.coralDim },
+  week: { label: 'This week', sub: 'Scale winners and fix set-up problems', color: COLORS.amber, dim: COLORS.amberDim },
+  wait: { label: 'Hands off', sub: 'Recent changes that cannot be judged yet — with the date and the stop-loss', color: COLORS.blue, dim: COLORS.blueDim },
+  reuse: { label: 'Reuse what worked', sub: 'Changes with a measurable positive effect', color: COLORS.green, dim: COLORS.tealDim },
+  avoid: { label: "Don't repeat", sub: 'Changes with a measurable negative effect', color: COLORS.coral, dim: COLORS.coralDim },
+  info: { label: 'Notes', sub: 'Context that affects how to read the data', color: COLORS.textSecondary, dim: COLORS.border }
+};
+
+function downloadText(filename: string, text: string, mime: string): void {
+  const blob = new Blob(['﻿' + text], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+// ----------------------------------------------------------------------------
+// File cards (what to export + status of what was loaded)
+// ----------------------------------------------------------------------------
+
+interface LoadedInfo {
+  name: string;
+  rows: number;
+  minDay: string | null;
+  maxDay: string | null;
+  skipped: number;
+  notes: ParseNote[];
+  campaigns?: number;
+}
+
+function FileCard({ spec, info, open, onToggle }: { spec: ExportSpec; info: LoadedInfo | null; open: boolean; onToggle: () => void }) {
+  const badgeColor = spec.need === 'required' ? COLORS.coral : COLORS.amber;
+  const blocking = info !== null && info.rows === 0;
+  const borderColor = info === null ? COLORS.border : blocking ? COLORS.coralDim : COLORS.tealDim;
+  return (
+    <div style={{ ...panel, borderColor, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.65 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+        <span style={{ fontFamily: FONT_DISPLAY, fontSize: 18, color: COLORS.textPrimary }}>{spec.n}. {spec.title}</span>
+        <Chip color={badgeColor}>{spec.need === 'required' ? 'REQUIRED' : 'RECOMMENDED'}</Chip>
+        {info !== null && !blocking && <Chip color={COLORS.green}>loaded</Chip>}
+        {blocking && <Chip color={COLORS.coral}>no usable rows</Chip>}
+      </div>
+      <div style={{ marginBottom: 10 }}>{spec.usedFor}</div>
+
+      {info !== null && (
+        <div style={{ marginBottom: 10, padding: 10, backgroundColor: COLORS.bgPanelRaised, borderRadius: 3 }}>
+          <div style={{ color: blocking ? COLORS.coral : COLORS.teal }}>
+            {info.name} · {info.rows.toLocaleString()} rows
+            {info.minDay && info.maxDay ? ` · ${info.minDay} → ${info.maxDay}` : ''}
+            {info.campaigns !== undefined ? ` · ${info.campaigns} campaign(s)` : ''}
+          </div>
+          {info.skipped > 0 && <div>{info.skipped} row(s) skipped (totals, blanks or unreadable).</div>}
+          {info.notes.map((n, i) => (
+            <div key={i} style={{ color: n.level === 'error' ? COLORS.coral : n.level === 'warn' ? COLORS.amber : COLORS.textSecondary }}>
+              · {n.message}
+            </div>
+          ))}
+        </div>
+      )}
+
+      <button type="button" onClick={onToggle} style={{ ...secondaryButton, padding: '5px 10px', marginBottom: open ? 10 : 0 }}>
+        {open ? 'Hide export steps' : 'Show export steps'}
+      </button>
+
+      {open && (
+        <div>
+          <div style={{ ...labelStyle, marginBottom: 4 }}>Where / how</div>
+          <ol style={{ margin: '0 0 10px 18px', padding: 0 }}>
+            {spec.where.map((w, i) => <li key={i}>{w}</li>)}
+          </ol>
+          <div style={{ ...labelStyle, marginBottom: 4 }}>Columns</div>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+            {spec.columns.map((c) => <Chip key={c} color={COLORS.textPrimary} dim={COLORS.borderLight}>{c}</Chip>)}
+          </div>
+          {spec.optional && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
+              <span style={{ color: COLORS.textMuted }}>optional:</span>
+              {spec.optional.map((c) => <Chip key={c} color={COLORS.textMuted} dim={COLORS.border}>{c}</Chip>)}
+            </div>
+          )}
+          <div style={{ ...labelStyle, margin: '10px 0 4px' }}>Watch out</div>
+          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+            {spec.gotchas.map((g, i) => <li key={i} style={{ color: COLORS.amber }}>{g}</li>)}
+          </ul>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Action plan
+// ----------------------------------------------------------------------------
+
+function FindingCard({ f }: { f: Finding }) {
+  const meta = TIER_META[f.tier];
+  return (
+    <div style={{ ...panel, borderLeft: `3px solid ${meta.color}`, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.65 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 8 }}>
+        <span style={{ fontFamily: FONT_DISPLAY, fontSize: 18, color: COLORS.textPrimary }}>{f.title}</span>
+        {confChip(f.confidence)}
+        {f.impact >= 500 && f.tier !== 'wait' && <Chip color={COLORS.textSecondary} dim={COLORS.border}>≈ {fmtInt(f.impact)} CZK</Chip>}
+      </div>
+      <div style={{ marginBottom: 10 }}>{f.plain}</div>
+      {f.numbers.length > 0 && (
+        <ul style={{ margin: '0 0 10px 18px', padding: 0, color: COLORS.textMuted, fontSize: 12 }}>
+          {f.numbers.map((n, i) => <li key={i}>{n}</li>)}
+        </ul>
+      )}
+      <div style={{ padding: '10px 12px', backgroundColor: COLORS.bgPanelRaised, borderRadius: 3, color: COLORS.textPrimary, marginBottom: f.rule ? 8 : 0 }}>
+        <span style={{ ...labelStyle, color: meta.color, marginRight: 8 }}>Do this</span>
+        {f.doThis}
+      </div>
+      {f.rule && (
+        <div style={{ fontSize: 12 }}>
+          <span style={{ ...labelStyle, marginRight: 8 }}>Decision rule</span>
+          {f.rule}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ActionPlan({ A, target }: { A: Analysis; target: number }) {
+  const [tierFilter, setTierFilter] = useState<Tier | 'all'>('all');
+  const counts = useMemo(() => {
+    const m = new Map<Tier, number>();
+    A.findings.forEach((f) => m.set(f.tier, (m.get(f.tier) ?? 0) + 1));
+    return m;
+  }, [A.findings]);
+  const acc = A.account;
+  const be = 1 / target;
+  const tiers = TIER_ORDER.filter((tr) => (counts.get(tr) ?? 0) > 0 && (tierFilter === 'all' || tierFilter === tr));
+  const poor = A.campaigns.filter((v) => v.valuePoor).map((v) => shortName(v.campaign));
+
+  return (
+    <div>
+      <div style={{ ...panel, marginBottom: 20, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+        <div style={{ ...labelStyle, marginBottom: 6 }}>Account, last {A.params.windowDays} days ({A.windowStart} → {A.matureEnd}; the newest {A.params.lag} days are excluded because conversions are still arriving)</div>
+        <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'baseline' }}>
+          <div>
+            <div style={labelStyle}>PNO</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: pnoColor(acc.pno, target) }}>{fmtPno(acc.pno, 1)}</div>
+          </div>
+          <div>
+            <div style={labelStyle}>ROAS</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: pnoColor(acc.pno, target) }}>{fmtRoas(acc.roas)}</div>
+          </div>
+          <div>
+            <div style={labelStyle}>Target</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: COLORS.textPrimary }}>≤ {Math.round(target * 100)}% / {be.toFixed(2)}</div>
+          </div>
+          <div>
+            <div style={labelStyle}>{acc.excess > 0 ? 'Over target' : 'Under target'}</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: acc.excess > 0 ? COLORS.coral : COLORS.green }}>{fmtInt(Math.abs(acc.excess))} CZK</div>
+          </div>
+        </div>
+        <div style={{ marginTop: 8, fontSize: 12 }}>
+          Spend {fmtInt(acc.cost)} CZK · sales {fmtInt(acc.value)} CZK
+          {acc.worst && acc.exWorstPno !== null ? ` · without ${shortName(acc.worst.campaign)} (PNO ${fmtPno(acc.worst.pno)}, ROAS ${fmtRoas(acc.worst.roas)}) the account is at PNO ${fmtPno(acc.exWorstPno, 1)}` : ''}
+          {poor.length ? ` · excluded from PNO because their conversions carry no real value: ${poor.join(', ')}` : ''}
+        </div>
+      </div>
+
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
+        <button type="button" onClick={() => setTierFilter('all')} style={{ ...secondaryButton, color: tierFilter === 'all' ? COLORS.amber : COLORS.textSecondary, borderColor: tierFilter === 'all' ? COLORS.amberDim : COLORS.border }}>
+          All ({A.findings.length})
+        </button>
+        {TIER_ORDER.filter((tr) => (counts.get(tr) ?? 0) > 0).map((tr) => (
+          <button key={tr} type="button" onClick={() => setTierFilter(tr)} style={{ ...secondaryButton, color: tierFilter === tr ? TIER_META[tr].color : COLORS.textSecondary, borderColor: tierFilter === tr ? TIER_META[tr].dim : COLORS.border }}>
+            {TIER_META[tr].label} ({counts.get(tr)})
+          </button>
+        ))}
+        <button type="button" style={{ ...secondaryButton, marginLeft: 'auto' }} onClick={() => downloadText(`history-auditor-plan-${A.maxDay}.csv`, findingsToCsv(A.findings), 'text/csv')}>
+          Export action plan (CSV)
+        </button>
+      </div>
+
+      {tiers.length === 0 && (
+        <div style={{ ...panel, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary }}>
+          No action items. Nothing in this data breaks the target with enough evidence.
+        </div>
+      )}
+
+      {tiers.map((tr) => (
+        <section key={tr} style={{ marginBottom: 28 }}>
+          <div style={{ marginBottom: 10 }}>
+            <span style={{ fontFamily: FONT_DISPLAY, fontSize: 24, color: TIER_META[tr].color }}>{TIER_META[tr].label}</span>
+            <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted, marginLeft: 12 }}>{TIER_META[tr].sub}</span>
+          </div>
+          <div style={{ display: 'grid', gap: 12 }}>
+            {A.findings.filter((f) => f.tier === tr).map((f) => <FindingCard key={f.id} f={f} />)}
+          </div>
+        </section>
+      ))}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Scorecard
+// ----------------------------------------------------------------------------
+
+function Scorecard({ A, target }: { A: Analysis; target: number }) {
+  return (
+    <div style={{ display: 'grid', gap: 24 }}>
+      <div style={{ overflowX: 'auto' }}>
+        <div style={{ ...labelStyle, marginBottom: 8 }}>Campaigns, last {A.params.windowDays} days ({A.windowStart} → {A.matureEnd})</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, textAlign: 'left' }}>Campaign</th>
+              <th style={th}>Cost</th>
+              <th style={th}>Sales</th>
+              <th style={th}>PNO</th>
+              <th style={th}>ROAS</th>
+              <th style={th}>vs target</th>
+              <th style={th}>Budget</th>
+              <th style={th}>Util.</th>
+              <th style={th}>Lost IS rank</th>
+              <th style={th}>Lost IS budget</th>
+              <th style={th}>Bidding</th>
+            </tr>
+          </thead>
+          <tbody>
+            {A.campaigns.map((v) => (
+              <tr key={v.campaign}>
+                <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', color: COLORS.textPrimary }}>
+                  {shortName(v.campaign)}
+                  {v.state && v.state !== 'Enabled' && <span style={{ marginLeft: 8 }}><Chip color={COLORS.textMuted} dim={COLORS.border}>{v.state}</Chip></span>}
+                  {v.valuePoor && <span style={{ marginLeft: 8 }}><Chip color={COLORS.amber}>value-poor</Chip></span>}
+                </td>
+                <td style={td}>{fmtInt(v.win.cost)}</td>
+                <td style={td}>{fmtInt(v.win.value)}</td>
+                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, target) }}>{fmtPno(v.win.pno, 1)}</td>
+                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, target) }}>{fmtRoas(v.win.roas)}</td>
+                <td style={{ ...td, color: v.excess > 0 && !v.valuePoor ? COLORS.coral : COLORS.green }}>
+                  {v.valuePoor ? '—' : (v.excess > 0 ? '+' : '−') + fmtInt(Math.abs(v.excess))}
+                </td>
+                <td style={td}>{v.budgetNow !== null ? fmtInt(v.budgetNow) : '—'}</td>
+                <td style={td}>{pctOrDash(v.win.util)}</td>
+                <td style={td}>{pctOrDash(v.win.lostRank)}</td>
+                <td style={td}>{pctOrDash(v.win.lostBudget)}</td>
+                <td style={td}>{v.troasNow !== null ? 'tROAS ' + Math.round(v.troasNow * 100) + '%' : v.bidType ?? '—'}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginTop: 8, lineHeight: 1.7 }}>
+          "vs target" = cost − {Math.round(target * 100)}% × sales: the CZK spent above (+) or below (−) what the target allows. Util. = cost ÷ (budget × days); above 100% means the campaign overspends its daily budget on some days.
+        </div>
+      </div>
+
+      <div style={{ overflowX: 'auto' }}>
+        <div style={{ ...labelStyle, marginBottom: 8 }}>Account by week (7-day blocks counted back from {A.maxDay}; value-poor campaigns excluded)</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, textAlign: 'left' }}>Week</th>
+              <th style={th}>Cost</th>
+              <th style={th}>Sales</th>
+              <th style={th}>PNO</th>
+              <th style={th}>ROAS</th>
+            </tr>
+          </thead>
+          <tbody>
+            {A.weekly.map((w) => (
+              <tr key={w.start} style={{ opacity: w.immature ? 0.7 : 1 }}>
+                <td style={{ ...td, textAlign: 'left' }}>{w.start} → {w.end}{w.immature ? ' *' : ''}</td>
+                <td style={td}>{fmtInt(w.cost)}</td>
+                <td style={td}>{fmtInt(w.value)}</td>
+                <td style={{ ...td, color: pnoColor(w.pno, target) }}>{fmtPno(w.pno, 1)}</td>
+                <td style={{ ...td, color: pnoColor(w.pno, target) }}>{fmtRoas(w.roas)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginTop: 8 }}>* contains days whose conversions are not final yet.</div>
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Regimes & change impact
+// ----------------------------------------------------------------------------
+
+function CampaignChart({ view, matureEnd, target }: { view: CampaignView; matureEnd: string; target: number }) {
+  const W = 960;
+  const H = 260;
+  const padL = 56;
+  const padR = 12;
+  const padT = 14;
+  const padB = 28;
+  const days = view.daily;
+  if (days.length < 2) return null;
+  const allowed = days.map((d) => target * d.value);
+  const yMax = Math.max(1, ...days.map((d) => d.cost), ...allowed);
+  const x = (i: number) => padL + (i / (days.length - 1)) * (W - padL - padR);
+  const y = (v: number) => padT + (1 - v / yMax) * (H - padT - padB);
+  const line = (vals: number[]) => vals.map((v, i) => `${i === 0 ? 'M' : 'L'}${x(i).toFixed(1)},${y(v).toFixed(1)}`).join(' ');
+  const idxOf = (day: string) => {
+    const i = days.findIndex((d) => d.date >= day);
+    return i < 0 ? days.length - 1 : i;
+  };
+  const lagIdx = days.findIndex((d) => d.date > matureEnd);
+  const tickIdx = [0, Math.floor(days.length / 4), Math.floor(days.length / 2), Math.floor((3 * days.length) / 4), days.length - 1];
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', height: 'auto', display: 'block' }} role="img" aria-label="Daily cost versus the cost the target allows">
+      {[0, 0.5, 1].map((f) => (
+        <g key={f}>
+          <line x1={padL} x2={W - padR} y1={y(yMax * f)} y2={y(yMax * f)} stroke={COLORS.border} strokeWidth={1} />
+          <text x={padL - 6} y={y(yMax * f) + 4} fill={COLORS.textMuted} fontSize={10} textAnchor="end" fontFamily={FONT_MONO}>{fmtInt(yMax * f)}</text>
+        </g>
+      ))}
+      {lagIdx >= 0 && <rect x={x(lagIdx)} y={padT} width={W - padR - x(lagIdx)} height={H - padT - padB} fill={COLORS.bgPanelRaised} opacity={0.8} />}
+      {view.clusters.map((c, i) => (
+        <g key={i}>
+          <line x1={x(idxOf(c.start))} x2={x(idxOf(c.start))} y1={padT} y2={H - padB} stroke={COLORS.coral} strokeDasharray="3 3" strokeWidth={1} />
+          <text x={x(idxOf(c.start)) + 3} y={padT + 9} fill={COLORS.coral} fontSize={9} fontFamily={FONT_MONO}>{c.start.slice(5)}</text>
+        </g>
+      ))}
+      <path d={line(allowed)} fill="none" stroke={COLORS.teal} strokeWidth={1.5} />
+      <path d={line(days.map((d) => d.cost))} fill="none" stroke={COLORS.amber} strokeWidth={1.5} />
+      {tickIdx.map((i) => (
+        <text key={i} x={x(i)} y={H - 8} fill={COLORS.textMuted} fontSize={10} textAnchor="middle" fontFamily={FONT_MONO}>{days[i].date.slice(5)}</text>
+      ))}
+    </svg>
+  );
+}
+
+const VERDICT_META: Record<Verdict, { label: string; color: string }> = {
+  revert: { label: 'hurt — roll back', color: COLORS.coral },
+  positive: { label: 'helped', color: COLORS.green },
+  neutral: { label: 'no clear effect', color: COLORS.textSecondary },
+  hold: { label: 'too early', color: COLORS.blue }
+};
+
+function RegimesView({ A, target }: { A: Analysis; target: number }) {
+  const [sel, setSel] = useState<string>(A.campaigns[0]?.campaign ?? '');
+  const view = A.campaigns.find((v) => v.campaign === sel) ?? A.campaigns[0];
+  if (!view) return null;
+  const trTo = new Map<string, Transition>();
+  view.transitions.forEach((tr) => trTo.set(tr.to.id, tr));
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14 }}>
+        <select
+          value={view.campaign}
+          onChange={(e) => setSel(e.target.value)}
+          style={{ fontFamily: FONT_MONO, fontSize: 12, padding: '8px 10px', backgroundColor: COLORS.bgPanel, color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`, borderRadius: 3 }}
+        >
+          {A.campaigns.map((v) => <option key={v.campaign} value={v.campaign}>{shortName(v.campaign)}</option>)}
+        </select>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
+          <span style={{ color: COLORS.amber }}>━</span> daily cost · <span style={{ color: COLORS.teal }}>━</span> cost allowed by the {Math.round(target * 100)}% target · <span style={{ color: COLORS.coral }}>┆</span> change cluster · shaded = not final
+        </span>
+      </div>
+
+      <div style={{ ...panel, marginBottom: 20 }}>
+        <CampaignChart view={view} matureEnd={A.matureEnd} target={target} />
+      </div>
+
+      <div style={{ overflowX: 'auto', marginBottom: 24 }}>
+        <div style={{ ...labelStyle, marginBottom: 8 }}>Stable periods between changes (change days and the newest {A.params.lag} days are excluded)</div>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, textAlign: 'left' }}>Period</th>
+              <th style={th}>Days</th>
+              <th style={{ ...th, textAlign: 'left' }}>Set-up change that started it</th>
+              <th style={th}>Budget</th>
+              <th style={th}>PNO [80% range]</th>
+              <th style={th}>ROAS</th>
+              <th style={th}>Util.</th>
+              <th style={th}>Effect of the change</th>
+            </tr>
+          </thead>
+          <tbody>
+            {view.regimes.map((r) => {
+              const tr = trTo.get(r.id);
+              const vm = tr ? VERDICT_META[tr.verdict] : null;
+              return (
+                <tr key={r.id} style={{ opacity: r.evaluable ? 1 : 0.55 }}>
+                  <td style={{ ...td, textAlign: 'left' }}>{r.start} → {r.end}</td>
+                  <td style={td}>{r.stats.n}</td>
+                  <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', minWidth: 220 }}>{r.changes.length ? r.changes.slice(0, 3).join(' · ') : 'Baseline'}</td>
+                  <td style={td}>{r.stats.budget !== null ? fmtInt(r.stats.budget) : '—'}</td>
+                  <td style={{ ...td, color: r.evaluable ? pnoColor(r.stats.pno, target) : COLORS.textMuted }}>{r.stats.n > 0 ? fmtPno(r.stats.pno) + fmtPnoRange(r.stats) : '—'}</td>
+                  <td style={td}>{r.stats.n > 0 ? fmtRoas(r.stats.roas) : '—'}</td>
+                  <td style={td}>{pctOrDash(r.stats.util)}</td>
+                  <td style={td}>{vm && tr ? <Chip color={vm.color}>{vm.label}{tr.confidence ? ` · ${tr.confidence}` : ''}</Chip> : r.evaluable ? '—' : 'too short'}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+
+      {view.transitions.length > 0 && (
+        <div>
+          <div style={{ ...labelStyle, marginBottom: 8 }}>Change impact — what each change did</div>
+          <div style={{ display: 'grid', gap: 10 }}>
+            {[...view.transitions].reverse().map((tr, i) => {
+              const vm = VERDICT_META[tr.verdict];
+              return (
+                <div key={i} style={{ ...panel, padding: 12, borderLeft: `3px solid ${vm.color}`, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.6 }}>
+                  <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', marginBottom: 4 }}>
+                    <span style={{ color: COLORS.textPrimary }}>{tr.clusterStart}</span>
+                    <Chip color={vm.color}>{vm.label}</Chip>
+                    {confChip(tr.confidence)}
+                    {tr.stillActive && tr.verdict === 'revert' && <Chip color={COLORS.coral}>still in effect</Chip>}
+                  </div>
+                  <div style={{ color: COLORS.textPrimary }}>{tr.changes.join(' · ')}</div>
+                  <div>{tr.reason}</div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Change ledger
+// ----------------------------------------------------------------------------
+
+function LedgerView({ A }: { A: Analysis }) {
+  const [camp, setCamp] = useState<string>('all');
+  const [showMinor, setShowMinor] = useState(true);
+  const names = useMemo(() => Array.from(new Set(A.dayChanges.map((d) => d.campaign))).sort(), [A.dayChanges]);
+  const rows = useMemo(
+    () => A.dayChanges.filter((d) => (camp === 'all' || d.campaign === camp) && (showMinor || d.material)).slice().sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.campaign < b.campaign ? -1 : 1)),
+    [A.dayChanges, camp, showMinor]
+  );
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14 }}>
+        <select
+          value={camp}
+          onChange={(e) => setCamp(e.target.value)}
+          style={{ fontFamily: FONT_MONO, fontSize: 12, padding: '8px 10px', backgroundColor: COLORS.bgPanel, color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`, borderRadius: 3 }}
+        >
+          <option value="all">All campaigns</option>
+          {names.map((n) => <option key={n} value={n}>{shortName(n)}</option>)}
+        </select>
+        <label style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, display: 'flex', gap: 6, alignItems: 'center' }}>
+          <input type="checkbox" checked={showMinor} onChange={(e) => setShowMinor(e.target.checked)} />
+          include minor changes (below the materiality thresholds)
+        </label>
+        <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>{rows.length} campaign-day(s)</span>
+      </div>
+      <div style={{ overflowX: 'auto' }}>
+        <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, textAlign: 'left' }}>Date</th>
+              <th style={{ ...th, textAlign: 'left' }}>Campaign</th>
+              <th style={{ ...th, textAlign: 'left' }}>Changes</th>
+              <th style={{ ...th, textAlign: 'left' }}>User</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((d, i) => (
+              <tr key={i} style={{ opacity: d.material ? 1 : 0.6, verticalAlign: 'top' }}>
+                <td style={{ ...td, textAlign: 'left' }}>{d.day}</td>
+                <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', color: COLORS.textPrimary }}>{shortName(d.campaign)}</td>
+                <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>
+                  {d.summaries.map((s, j) => <div key={j}>{s}</div>)}
+                  {d.minor.map((s, j) => <div key={'m' + j} style={{ color: COLORS.textMuted }}>minor: {s}</div>)}
+                </td>
+                <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>{d.users.join(', ')}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Page
+// ----------------------------------------------------------------------------
+
+type TabKey = 'plan' | 'score' | 'regimes' | 'ledger';
+
+function toInfo<T>(name: string, p: Parsed<T>, campaigns?: number): LoadedInfo {
+  return { name, rows: p.rows.length, minDay: p.minDay, maxDay: p.maxDay, skipped: p.skipped, notes: p.notes, campaigns };
+}
+
+export default function HistoryAuditorPage() {
+  const [perf, setPerf] = useState<Parsed<PerfRow> | null>(null);
+  const [actions, setActions] = useState<Parsed<ConvActionRow> | null>(null);
+  const [camps, setCamps] = useState<Parsed<CampaignInfo> | null>(null);
+  const [ledger, setLedger] = useState<Parsed<LedgerEntry> | null>(null);
+  const [names, setNames] = useState<Partial<Record<FileKind, string>>>({});
+  const [rejected, setRejected] = useState<string[]>([]);
+  const [dragging, setDragging] = useState(false);
+  const [open, setOpen] = useState<Record<FileKind, boolean>>({ ledger: true, perf: true, campaigns: true, convAction: false });
+  const [tab, setTab] = useState<TabKey>('plan');
+  const [targetPct, setTargetPct] = useState('30');
+  const [lag, setLag] = useState('3');
+  const [windowDays, setWindowDays] = useState('28');
+  const inputRef = useRef<HTMLInputElement>(null);
+
+  const ingest = useCallback(async (files: File[]) => {
+    const rej: string[] = [];
+    for (const f of files) {
+      try {
+        const text = decodeBuffer(await f.arrayBuffer());
+        const t = sniffTable(text);
+        if (!t) {
+          rej.push(`${f.name}: not recognised. Expected one of the four Google Ads exports listed below (check that the header row is present and the interface language is English).`);
+          continue;
+        }
+        if (t.kind === 'perf') setPerf(parsePerf(t));
+        else if (t.kind === 'convAction') setActions(parseConvActions(t));
+        else if (t.kind === 'campaigns') setCamps(parseCampaigns(t));
+        else setLedger(parseLedger(t));
+        setNames((prev) => ({ ...prev, [t.kind]: f.name }));
+      } catch (e) {
+        rej.push(`${f.name}: could not be read (${e instanceof Error ? e.message : 'unknown error'}).`);
+      }
+    }
+    setRejected(rej);
+  }, []);
+
+  const reset = useCallback(() => {
+    setPerf(null); setActions(null); setCamps(null); setLedger(null); setNames({}); setRejected([]);
+  }, []);
+
+  const params = useMemo<Params>(() => {
+    const tp = Number(targetPct);
+    const lg = Number(lag);
+    const wd = Number(windowDays);
+    return {
+      target: Number.isFinite(tp) && tp >= 5 && tp <= 100 ? tp / 100 : DEFAULT_TARGET_PNO,
+      lag: Number.isFinite(lg) && lg >= 0 && lg <= 10 ? Math.round(lg) : DEFAULT_LAG_DAYS,
+      windowDays: Number.isFinite(wd) && wd >= 7 && wd <= 90 ? Math.round(wd) : DEFAULT_WINDOW_DAYS
+    };
+  }, [targetPct, lag, windowDays]);
+
+  const result = useMemo<{ A: Analysis | null; error: string | null }>(() => {
+    if (!perf || perf.rows.length === 0 || !ledger || ledger.rows.length === 0) return { A: null, error: null };
+    try {
+      const A = analyze(
+        {
+          perf: perf.rows,
+          actions: actions && actions.rows.length ? actions.rows : null,
+          campaigns: camps && camps.rows.length ? camps.rows : null,
+          ledger: ledger.rows
+        },
+        params
+      );
+      return { A, error: null };
+    } catch (e) {
+      return { A: null, error: e instanceof Error ? e.message : 'Analysis failed' };
+    }
+  }, [perf, actions, camps, ledger, params]);
+
+  const infoFor = (k: FileKind): LoadedInfo | null => {
+    const nm = names[k] ?? k;
+    if (k === 'perf') return perf ? toInfo(nm, perf, new Set(perf.rows.map((r) => r.campaign)).size) : null;
+    if (k === 'convAction') return actions ? toInfo(nm, actions) : null;
+    if (k === 'campaigns') return camps ? toInfo(nm, camps) : null;
+    return ledger ? toInfo(nm, ledger) : null;
+  };
+
+  const requiredMissing = (['ledger', 'perf', 'campaigns'] as FileKind[]).filter((k) => {
+    const i = infoFor(k);
+    return i === null || i.rows === 0;
+  });
+  const anyLoaded = perf || actions || camps || ledger;
+  const A = result.A;
+  const target = params.target;
+
+  const tabs: { key: TabKey; label: string }[] = [
+    { key: 'plan', label: 'Action plan' },
+    { key: 'score', label: 'Scorecard' },
+    { key: 'regimes', label: 'Periods & change impact' },
+    { key: 'ledger', label: 'Change ledger' }
+  ];
+
+  return (
+    <div style={{ minHeight: '100vh', backgroundColor: COLORS.bg, color: COLORS.textPrimary, padding: '48px 32px' }}>
+      <div style={{ maxWidth: 1280, margin: '0 auto' }}>
+        <header style={{ marginBottom: 32 }}>
+          <div style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.amber, letterSpacing: '0.08em', marginBottom: 6 }}>
+            E-COMBAR · HISTORY AUDITOR
+          </div>
+          <h1 style={{ fontFamily: FONT_DISPLAY, fontSize: 38, fontWeight: 500, margin: 0, color: COLORS.textPrimary }}>
+            What changed, what it did, what to do next
+          </h1>
+          <p style={{ fontFamily: FONT_MONO, fontSize: 14, color: COLORS.textSecondary, marginTop: 10, maxWidth: 760, lineHeight: 1.6 }}>
+            Joins the Google Ads change history with daily performance and turns it into a prioritised action plan: roll back,
+            pause, scale, hands off until a date, reuse, don't repeat. Everything runs in the browser — files are not uploaded anywhere.
+          </p>
+        </header>
+
+        <div style={{ ...panel, marginBottom: 20, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-end', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <label>
+            <div style={{ ...labelStyle, marginBottom: 4 }}>Target PNO (%)</div>
+            <input value={targetPct} onChange={(e) => setTargetPct(e.target.value)} inputMode="decimal" style={inputStyle} />
+          </label>
+          <label>
+            <div style={{ ...labelStyle, marginBottom: 4 }}>Ignore newest days</div>
+            <input value={lag} onChange={(e) => setLag(e.target.value)} inputMode="numeric" style={inputStyle} />
+          </label>
+          <label>
+            <div style={{ ...labelStyle, marginBottom: 4 }}>Scorecard window (days)</div>
+            <input value={windowDays} onChange={(e) => setWindowDays(e.target.value)} inputMode="numeric" style={inputStyle} />
+          </label>
+          <div style={{ lineHeight: 1.6 }}>
+            PNO {Math.round(params.target * 1000) / 10}% ⇔ ROAS {(1 / params.target).toFixed(2)} ⇔ target ROAS {Math.round(100 / params.target)}%.
+            <br />
+            PNO = cost ÷ conversion value. Both PNO and ROAS are shown everywhere.
+          </div>
+        </div>
+
+        <div
+          onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
+          onDragLeave={() => setDragging(false)}
+          onDrop={(e) => { e.preventDefault(); setDragging(false); void ingest(Array.from(e.dataTransfer.files)); }}
+          onClick={() => inputRef.current?.click()}
+          style={{
+            border: `1px dashed ${dragging ? COLORS.amber : COLORS.borderLight}`,
+            borderRadius: 4,
+            padding: anyLoaded ? '20px 24px' : '44px 32px',
+            textAlign: 'center',
+            cursor: 'pointer',
+            backgroundColor: dragging ? COLORS.bgPanelRaised : COLORS.bgPanel,
+            marginBottom: 16
+          }}
+        >
+          <input
+            ref={inputRef}
+            type="file"
+            multiple
+            accept=".csv,.tsv,.txt,text/csv"
+            style={{ display: 'none' }}
+            onChange={(e) => {
+              const fl = e.target.files ? Array.from(e.target.files) : [];
+              if (fl.length) void ingest(fl);
+              e.target.value = '';
+            }}
+          />
+          <div style={{ fontFamily: FONT_DISPLAY, fontSize: anyLoaded ? 18 : 22, color: COLORS.textPrimary, marginBottom: 6 }}>
+            Drop all Google Ads exports here
+          </div>
+          <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+            Select the files together — each one is recognised by its columns. Files 1–3 are required, file 4 is recommended.
+            <br />
+            or click to browse
+          </div>
+        </div>
+
+        {anyLoaded && (
+          <div style={{ marginBottom: 16 }}>
+            <button type="button" style={secondaryButton} onClick={reset}>Clear all files</button>
+          </div>
+        )}
+
+        {rejected.map((r, i) => (
+          <div key={i} style={{ ...panel, borderColor: COLORS.coralDim, color: COLORS.coral, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 10 }}>{r}</div>
+        ))}
+
+        {result.error && (
+          <div style={{ ...panel, borderColor: COLORS.coralDim, color: COLORS.coral, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 16 }}>
+            Analysis failed: {result.error}
+          </div>
+        )}
+
+        {anyLoaded && requiredMissing.length > 0 && (
+          <div style={{ ...panel, borderColor: COLORS.amberDim, color: COLORS.amber, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 16 }}>
+            Still missing: {requiredMissing.map((k) => KIND_LABEL[k]).join(' · ')}.
+          </div>
+        )}
+
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 14, marginBottom: 32, alignItems: 'start' }}>
+          {EXPORT_SPECS.map((s) => (
+            <FileCard
+              key={s.kind}
+              spec={s}
+              info={infoFor(s.kind)}
+              open={open[s.kind]}
+              onToggle={() => setOpen((prev) => ({ ...prev, [s.kind]: !prev[s.kind] }))}
+            />
+          ))}
+        </div>
+
+        <div style={{ ...panel, marginBottom: 32, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+          <div style={{ ...labelStyle, marginBottom: 6 }}>Applies to every export</div>
+          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+            <li>Google Ads interface language: English (the change history is parsed from English wording).</li>
+            <li>Files 1, 2 and 4 cover the same date range — ideally the last 90 days ending yesterday. A longer range gives more periods to compare.</li>
+            <li>No campaign, status or type filters. A filtered export silently drops campaigns.</li>
+            <li>Currency and number formats are detected automatically; the figures are used in the account's own currency.</li>
+          </ul>
+        </div>
+
+        {A && (
+          <>
+            {A.warnings.length > 0 && (
+              <div style={{ ...panel, borderColor: COLORS.amberDim, marginBottom: 20, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.amber, lineHeight: 1.7 }}>
+                <div style={{ ...labelStyle, color: COLORS.amber, marginBottom: 4 }}>Data checks</div>
+                {A.warnings.map((w, i) => <div key={i}>· {w}</div>)}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', gap: 0, borderBottom: `1px solid ${COLORS.border}`, marginBottom: 24, flexWrap: 'wrap' }}>
+              {tabs.map((tb) => (
+                <button
+                  key={tb.key}
+                  type="button"
+                  onClick={() => setTab(tb.key)}
+                  style={{
+                    fontFamily: FONT_MONO, fontSize: 13, padding: '10px 18px', background: 'none', border: 'none',
+                    borderBottom: `2px solid ${tab === tb.key ? COLORS.amber : 'transparent'}`,
+                    color: tab === tb.key ? COLORS.amber : COLORS.textSecondary, cursor: 'pointer'
+                  }}
+                >
+                  {tb.label}
+                </button>
+              ))}
+              <div style={{ marginLeft: 'auto', alignSelf: 'center', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
+                data {A.minDay} → {A.maxDay}
+              </div>
+            </div>
+
+            {tab === 'plan' && <ActionPlan A={A} target={target} />}
+            {tab === 'score' && <Scorecard A={A} target={target} />}
+            {tab === 'regimes' && <RegimesView A={A} target={target} />}
+            {tab === 'ledger' && <LedgerView A={A} />}
+
+            <div style={{ marginTop: 32, fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7, maxWidth: 820 }}>
+              How to read it: a "period" is a stretch of days between two change clusters; the days of the change and the newest {A.params.lag} days
+              are left out. PNO ranges are 80% bootstrap intervals over days. The effect of a change is the marginal ROAS (extra sales ÷ extra spend)
+              against the break-even {(1 / target).toFixed(2)}. Short periods (&lt; 5 days) cap the confidence at low or medium. This is observational evidence —
+              seasonality, promotions and stock are not in the data.
+            </div>
+          </>
+        )}
+
+        {!A && !anyLoaded && (
+          <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7 }}>
+            Export paths: Google Ads Help — Change history (support.google.com/google-ads/answer/7489070) · Report Editor (support.google.com/adwords/answer/19888).
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+const inputStyle: CSSProperties = {
+  fontFamily: FONT_MONO,
+  fontSize: 13,
+  width: 90,
+  padding: '8px 10px',
+  backgroundColor: COLORS.bgPanelRaised,
+  color: COLORS.textPrimary,
+  border: `1px solid ${COLORS.border}`,
+  borderRadius: 3
+};
