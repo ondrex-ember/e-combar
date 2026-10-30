@@ -15,7 +15,7 @@
  *                                       Search impr. share   (no filters, no Budget column)
  *   3. Campaigns table (REQUIRED)      Campaign, Campaign status, Budget, Bid strategy type,
  *                                       Target ROAS, Campaign type
- *   4. Conversion action x Day x Campaign (RECOMMENDED)
+ *   4. Conversion action x Day x Campaign (REQUIRED FOR DRIVERS)
  *                                       Campaign, Conversion action, Day, Conversions, Conv. value
  *
  * METHOD
@@ -1168,6 +1168,7 @@ interface Transition {
   valuePoor: boolean;
   stillActive: boolean;
   lumpy: boolean;
+  drivers?: Drivers; // why the numbers moved (set by analyze)
 }
 
 function fmtPno(p: number | null | undefined, digits = 0): string {
@@ -1372,6 +1373,262 @@ function buildTransitions(
   return out;
 }
 // ============================================================================
+// ENGINE · PART E — drivers: why did PNO / value move?
+//
+//   PNO   = CPC ÷ (CVR × AOV)                      → ln PNO = ln CPC − ln CVR − ln AOV      (exact)
+//   Value = eligible impressions × IS × CTR × CVR × AOV                                  (exact)
+//
+// Eligible impressions are estimated as Impr ÷ Search impr. share. The change in value between two periods
+// is split over the factors with the log-mean (LMDI) weights, so the contributions add up exactly to the
+// total change. This is accounting, not causality: it tells WHERE the change came from, not what caused it.
+// ============================================================================
+
+type DriverKey = 'elig' | 'is' | 'reach' | 'ctr' | 'cvr' | 'aov';
+type DiagnosisKey = 'convBreak' | 'dilution' | 'pressure' | 'tight' | 'basket' | 'demand';
+
+interface DriverSide {
+  n: number;
+  cost: number; // per day
+  value: number; // per day
+  orders: number; // per day
+  clicks: number; // per day
+  impr: number; // per day
+  elig: number | null; // eligible impressions per day (needs impression-share data)
+  is: number | null;
+  ctr: number;
+  cvr: number;
+  aov: number;
+  cpc: number;
+  pno: number;
+  lostRank: number | null;
+  lostBudget: number | null;
+}
+
+interface DriverFactor {
+  key: DriverKey;
+  label: string;
+  before: number;
+  after: number;
+  contrib: number; // CZK of value per day
+}
+
+interface PnoPart {
+  key: 'cpc' | 'cvr' | 'aov';
+  label: string;
+  before: number;
+  after: number;
+  log: number; // contribution to ln(PNO after / PNO before); positive = made PNO worse
+}
+
+interface Drivers {
+  valid: boolean;
+  reason: string | null;
+  basis: 'purchases' | 'conversions';
+  layer: 'is' | 'reach';
+  before: DriverSide | null;
+  after: DriverSide | null;
+  dValue: number;
+  factors: DriverFactor[];
+  pnoParts: PnoPart[];
+  lnPno: number;
+  diagnosis: { key: DiagnosisKey; label: string } | null;
+  thin: boolean; // fewer than 6 orders in one of the periods — rates are indicative only
+  why: string;
+}
+
+/** P(X ≤ k) when lower, else P(X ≥ k), for X ~ Poisson(mean). */
+function poissonTail(k: number, mean: number, lower: boolean): number {
+  const kk = Math.max(0, Math.round(k));
+  if (mean <= 0) return lower ? 1 : kk === 0 ? 1 : 0;
+  const upto = lower ? kk : kk - 1;
+  let logTerm = -mean;
+  let cdf = 0;
+  for (let i = 0; i <= upto; i++) {
+    if (i > 0) logTerm += Math.log(mean / i);
+    cdf += Math.exp(logTerm);
+  }
+  return lower ? Math.min(1, cdf) : Math.max(0, 1 - cdf);
+}
+
+function logMean(a: number, b: number): number {
+  return Math.abs(a - b) < 1e-9 * Math.max(1, Math.abs(a)) ? a : (a - b) / (Math.log(a) - Math.log(b));
+}
+
+function fmtRate(x: number): string {
+  return (x * 100).toFixed(x < 0.1 ? 2 : 1) + '%';
+}
+
+function fmtChg(a: number, b: number): string {
+  if (!(a > 0)) return 'n/a';
+  const p = Math.round((b / a - 1) * 100);
+  return (p >= 0 ? '+' : '−') + Math.abs(p) + '%';
+}
+
+function driverSide(days: DayAgg[], haveActions: boolean): DriverSide | null {
+  const n = days.length;
+  if (n === 0) return null;
+  const cost = sumOf(days.map((d) => d.cost));
+  const value = sumOf(days.map((d) => d.value));
+  const orders = sumOf(days.map((d) => (haveActions ? d.purch ?? 0 : d.conv)));
+  const clicks = sumOf(days.map((d) => d.clicks));
+  const impr = sumOf(days.map((d) => d.impr));
+  let covImpr = 0;
+  let elig = 0;
+  for (const d of days) {
+    if (d.searchIS !== null && d.searchIS > 0 && d.impr > 0) {
+      covImpr += d.impr;
+      elig += d.impr / d.searchIS;
+    }
+  }
+  const covered = impr > 0 ? covImpr / impr : 0;
+  const eligTotal = covered >= 0.8 && elig > 0 ? elig * (impr / covImpr) : null;
+  const weighted = (pick: (d: DayAgg) => number | null): number | null => {
+    let w = 0;
+    let s = 0;
+    for (const d of days) {
+      const v = pick(d);
+      if (v !== null && d.impr > 0) {
+        w += d.impr;
+        s += v * d.impr;
+      }
+    }
+    return w > 0 ? s / w : null;
+  };
+  return {
+    n,
+    cost: cost / n,
+    value: value / n,
+    orders: orders / n,
+    clicks: clicks / n,
+    impr: impr / n,
+    elig: eligTotal !== null ? eligTotal / n : null,
+    is: eligTotal !== null ? impr / eligTotal : null,
+    ctr: impr > 0 ? clicks / impr : 0,
+    cvr: clicks > 0 ? orders / clicks : 0,
+    aov: orders > 0 ? value / orders : 0,
+    cpc: clicks > 0 ? cost / clicks : 0,
+    pno: value > 0 ? cost / value : Infinity,
+    lostRank: weighted((d) => d.lostRank),
+    lostBudget: weighted((d) => d.lostBudget)
+  };
+}
+
+function emptyDrivers(reason: string, basis: 'purchases' | 'conversions'): Drivers {
+  return { valid: false, reason, basis, layer: 'reach', before: null, after: null, dValue: 0, factors: [], pnoParts: [], lnPno: 0, diagnosis: null, thin: false, why: reason };
+}
+
+/** Splits the move from period A to period B into drivers. Both periods should be mature days only. */
+function computeDrivers(daysA: DayAgg[], daysB: DayAgg[], haveActions: boolean): Drivers {
+  const basis: 'purchases' | 'conversions' = haveActions ? 'purchases' : 'conversions';
+  const a = driverSide(daysA, haveActions);
+  const b = driverSide(daysB, haveActions);
+  if (!a || !b || a.n < 4 || b.n < 4) return emptyDrivers('Each period needs at least 4 mature days.', basis);
+  if (!(a.orders > 0) || !(b.orders > 0) || !(a.value > 0) || !(b.value > 0) || !(a.clicks > 0) || !(b.clicks > 0) || !(a.impr > 0) || !(b.impr > 0)) {
+    return emptyDrivers(`No ${basis === 'purchases' ? 'purchases' : 'conversions'} (or no value) in one of the periods — a split into rates is not defined. Compare cost and value directly.`, basis);
+  }
+  const useIs = a.elig !== null && b.elig !== null && a.is !== null && b.is !== null;
+  const layer: 'is' | 'reach' = useIs ? 'is' : 'reach';
+  const defs: { key: DriverKey; label: string; x0: number; x1: number }[] = useIs
+    ? [
+        { key: 'elig', label: 'Search demand (eligible impressions)', x0: a.elig as number, x1: b.elig as number },
+        { key: 'is', label: 'Impression share', x0: a.is as number, x1: b.is as number },
+        { key: 'ctr', label: 'Click-through rate', x0: a.ctr, x1: b.ctr },
+        { key: 'cvr', label: basis === 'purchases' ? 'Purchase conversion rate' : 'Conversion rate (all conversions)', x0: a.cvr, x1: b.cvr },
+        { key: 'aov', label: 'Order value', x0: a.aov, x1: b.aov }
+      ]
+    : [
+        { key: 'reach', label: 'Reach (impressions)', x0: a.impr, x1: b.impr },
+        { key: 'ctr', label: 'Click-through rate', x0: a.ctr, x1: b.ctr },
+        { key: 'cvr', label: basis === 'purchases' ? 'Purchase conversion rate' : 'Conversion rate (all conversions)', x0: a.cvr, x1: b.cvr },
+        { key: 'aov', label: 'Order value', x0: a.aov, x1: b.aov }
+      ];
+  if (defs.some((x) => !(x.x0 > 0) || !(x.x1 > 0))) return emptyDrivers('A factor is zero in one of the periods — the split is not defined.', basis);
+  const L = logMean(b.value, a.value);
+  const factors: DriverFactor[] = defs.map((x) => ({ key: x.key, label: x.label, before: x.x0, after: x.x1, contrib: L * Math.log(x.x1 / x.x0) }));
+  const pnoParts: PnoPart[] = [
+    { key: 'cpc', label: 'Cost per click', before: a.cpc, after: b.cpc, log: Math.log(b.cpc / a.cpc) },
+    { key: 'cvr', label: basis === 'purchases' ? 'Purchase conversion rate' : 'Conversion rate', before: a.cvr, after: b.cvr, log: -Math.log(b.cvr / a.cvr) },
+    { key: 'aov', label: 'Order value', before: a.aov, after: b.aov, log: -Math.log(b.aov / a.aov) }
+  ];
+  const lnPno = Math.log(b.pno / a.pno);
+
+  // ---- diagnosis (simple signatures; the full pattern library builds on the same numbers) ----
+  const rCpc = b.cpc / a.cpc;
+  const rCtr = b.ctr / a.ctr;
+  const rCvr = b.cvr / a.cvr;
+  const rReach = useIs ? (b.elig as number) * (b.is as number) / ((a.elig as number) * (a.is as number)) : b.impr / a.impr;
+  const dIs = useIs ? (b.is as number) - (a.is as number) : 0;
+  const rElig = useIs ? (b.elig as number) / (a.elig as number) : rReach;
+  const dRank = a.lostRank !== null && b.lostRank !== null ? b.lostRank - a.lostRank : 0;
+  const aovPart = pnoParts[2];
+  const totalAbs = sumOf(pnoParts.map((p) => Math.abs(p.log)));
+  // Few orders make the rates noisy — unless the small count is itself wildly off what the other period's rate predicts.
+  const na = a.orders * a.n;
+  const nb = b.orders * b.n;
+  let thin = false;
+  if (Math.min(na, nb) < 6) {
+    const smallIsA = na < nb;
+    const kSmall = smallIsA ? na : nb;
+    const clicksSmall = (smallIsA ? a.clicks * a.n : b.clicks * b.n);
+    const rateOther = smallIsA ? nb / (b.clicks * b.n) : na / (a.clicks * a.n);
+    const mean = rateOther * clicksSmall;
+    thin = !(poissonTail(kSmall, mean, kSmall <= mean) < 0.01);
+  }
+  const worse = lnPno >= 0.15;
+  let diagnosis: Drivers['diagnosis'] = null;
+  if (thin) {
+    diagnosis = null;
+  } else if (worse && rCvr <= 0.7 && rCtr >= 0.85 && rCpc <= 1.15 && rReach >= 0.8) {
+    diagnosis = { key: 'convBreak', label: 'Conversion break: visitors arrive as before but buy far less — check site, stock, prices, checkout and tracking' };
+  } else if (worse && (dIs >= 0.05 || rReach >= 1.25) && rCtr <= 0.9 && rCvr <= 0.8 && rCpc >= 0.85 && rCpc <= 1.15) {
+    diagnosis = { key: 'dilution', label: 'Dilution: the extra reach converts worse (broader queries / more impressions at lower intent)' };
+  } else if (lnPno >= 0.05 && rCpc >= 1.15 && (dRank >= 0.05 || dIs <= -0.05) && rCvr >= 0.85) {
+    diagnosis = { key: 'pressure', label: 'Auction pressure: clicks got more expensive while rank was lost — competitors, ad rank or relevance' };
+  } else if (b.pno < a.pno && dIs <= -0.05 && dRank >= 0.05 && b.value < a.value * 0.9) {
+    diagnosis = { key: 'tight', label: 'Efficiency squeeze: PNO improved but volume was lost to ad rank — the target / bids may be too tight' };
+  } else if (totalAbs > 0 && Math.abs(aovPart.log) >= 0.3 && Math.abs(aovPart.log) / totalAbs >= 0.6) {
+    diagnosis = { key: 'basket', label: 'Basket shift: the result is driven by order value (mix, price, promotion), not by the conversion rate' };
+  } else if (lnPno >= 0.05 && rElig <= 0.8 && Math.abs(dIs) < 0.05) {
+    diagnosis = { key: 'demand', label: 'Demand drop: fewer eligible searches while impression share held — not a campaign problem' };
+  }
+
+  // ---- plain-language "why" ----
+  const sorted = pnoParts.slice().sort((x, y) => Math.abs(y.log) - Math.abs(x.log));
+  const phrase = (p: PnoPart): string => {
+    if (p.key === 'cpc') return `cost per click ${p.before.toFixed(2)} → ${p.after.toFixed(2)} (${fmtChg(p.before, p.after)})`;
+    if (p.key === 'cvr') return `${basis === 'purchases' ? 'purchase conversion rate' : 'conversion rate'} ${fmtRate(p.before)} → ${fmtRate(p.after)} (${fmtChg(p.before, p.after)})`;
+    return `order value ${fmtInt(p.before)} → ${fmtInt(p.after)} CZK (${fmtChg(p.before, p.after)})`;
+  };
+  const moved = sorted.filter((p) => Math.abs(p.log) >= 0.08);
+  const flat = sorted.filter((p) => Math.abs(p.log) < 0.08).map((p) => (p.key === 'cpc' ? 'cost per click' : p.key === 'cvr' ? 'conversion rate' : 'order value'));
+  let why = `PNO ${fmtPno(a.pno)} → ${fmtPno(b.pno)}: `;
+  if (moved.length === 0) why += 'no single factor moved noticeably.';
+  else {
+    const top = moved[0];
+    const share = totalAbs > 0 ? Math.round((Math.abs(top.log) / totalAbs) * 100) : 0;
+    why += `mainly ${phrase(top)} — ${share}% of the move`;
+    if (moved[1] && Math.abs(moved[1].log) / totalAbs >= 0.2) why += `; also ${phrase(moved[1])}`;
+    if (flat.length) why += `; ${flat.join(' and ')} unchanged`;
+    why += '.';
+  }
+  if (useIs) {
+    const bits: string[] = [];
+    if (Math.abs(dIs) >= 0.03) bits.push(`impression share ${Math.round((a.is as number) * 100)}% → ${Math.round((b.is as number) * 100)}%`);
+    if (a.lostRank !== null && b.lostRank !== null && Math.abs(dRank) >= 0.03) bits.push(`lost to rank ${Math.round(a.lostRank * 100)}% → ${Math.round(b.lostRank * 100)}%`);
+    if (a.lostBudget !== null && b.lostBudget !== null && Math.abs(b.lostBudget - a.lostBudget) >= 0.03) bits.push(`lost to budget ${Math.round(a.lostBudget * 100)}% → ${Math.round(b.lostBudget * 100)}%`);
+    if (Math.abs(Math.log(rElig)) >= 0.15) bits.push(`eligible searches ${fmtChg(a.elig as number, b.elig as number)}`);
+    if (Math.abs(Math.log(rCtr)) >= 0.15) bits.push(`CTR ${fmtRate(a.ctr)} → ${fmtRate(b.ctr)}`);
+    if (bits.length) why += ' Reach: ' + bits.join(', ') + '.';
+  } else if (Math.abs(Math.log(rReach)) >= 0.15 || Math.abs(Math.log(rCtr)) >= 0.15) {
+    why += ` Reach: impressions ${fmtChg(a.impr, b.impr)}, CTR ${fmtRate(a.ctr)} → ${fmtRate(b.ctr)}.`;
+  }
+  if (diagnosis) why += ' → ' + diagnosis.label + '.';
+  if (thin) why += ' (Fewer than 6 orders in one of the periods — the rates are indicative only.)';
+  if (basis === 'conversions') why += ' (Rates use all conversions incl. micro-conversions — add the conversion-action file for a reliable split.)';
+
+  return { valid: true, reason: null, basis, layer, before: a, after: b, dValue: b.value - a.value, factors, pnoParts, lnPno, diagnosis, thin, why };
+}
+// ============================================================================
 // ENGINE · PART D — scorecard, account view, findings (the action plan)
 // ============================================================================
 
@@ -1406,6 +1663,7 @@ interface CampaignView {
   troasNow: number | null;
   budgetNow: number | null;
   valuePoor: boolean;
+  drivers: Drivers | null; // last window vs the window before
   aov: number | null; // value per order over mature days (purchases if known)
   activeRecently: boolean;
   daily: DayAgg[];
@@ -1459,6 +1717,7 @@ interface Analysis {
   maxDay: string;
   matureEnd: string;
   windowStart: string;
+  haveActions: boolean;
   campaigns: CampaignView[];
   account: {
     cost: number;
@@ -1561,7 +1820,12 @@ function analyze(inputs: Inputs, params: Params): Analysis {
     const aov = orders > 0 && totalVal > 0 ? totalVal / orders : null;
     const regimes = buildRegimes(campaign, daily, clusters, dayChanges, events, matureEnd, seed);
     const transitions = buildTransitions(regimes, clusters, events, valuePoor, t, seed * 3, aov);
+    const haveActions = inputs.actions !== null;
+    if (!valuePoor) transitions.forEach((tr) => { tr.drivers = computeDrivers(tr.from.days, tr.to.days, haveActions); });
     const winDays = matureDays.filter((d) => d.date >= windowStart);
+    const prevStart = addDays(windowStart, -params.windowDays);
+    const prevDays = matureDays.filter((d) => d.date >= prevStart && d.date < windowStart);
+    const winDrivers = valuePoor || prevDays.length < 4 || winDays.length < 4 ? null : computeDrivers(prevDays, winDays, haveActions);
     const rng = mulberry32(seed + 5);
     const win = computeStats(winDays, rng);
     const all = computeStats(matureDays, rng);
@@ -1579,7 +1843,7 @@ function analyze(inputs: Inputs, params: Params): Analysis {
       bidType: ci?.bidType ?? null,
       troasNow: (lastLeverTo(events, campaign, 'troas') as number | null | undefined) ?? ci?.troas ?? null,
       budgetNow,
-      valuePoor, aov,
+      valuePoor, aov, drivers: winDrivers,
       activeRecently: daily.some((d) => d.date > addDays(maxDay, -3) && d.cost > 0),
       daily, clusters, regimes, transitions, win, all,
       latest: { n: lagDays.length, cost: sumOf(lagDays.map((d) => d.cost)), value: sumOf(lagDays.map((d) => d.value)) },
@@ -1647,7 +1911,7 @@ function analyze(inputs: Inputs, params: Params): Analysis {
   const findings = buildFindings(views, events, dayChanges, bundles, params, maxDay, inputs.actions !== null);
 
   return {
-    params, minDay, maxDay, matureEnd, windowStart, campaigns: views, account, weekly,
+    params, minDay, maxDay, matureEnd, windowStart, haveActions: inputs.actions !== null, campaigns: views, account, weekly,
     findings, bundles, dayChanges, warnings
   };
 }
@@ -1738,7 +2002,7 @@ function buildFindings(
             periodLine('Best proven period:', G),
             periodLine('Latest evaluated period:', L),
             `Chance that this period is just bad luck versus the campaign's own history: ${fmtChance(pL)}`,
-            ...evid.map((tr) => `${tr.clusterStart}: ${tr.changes.join(' · ')} → ${tr.reason}`),
+            ...evid.flatMap((tr) => [`${tr.clusterStart}: ${tr.changes.join(' · ')} → ${tr.reason}`, ...(tr.drivers && tr.drivers.valid ? ['Why: ' + tr.drivers.why] : [])]),
             ...(fresh && v.freshClusters.length ? [`Newer changes (${v.freshClusters.map((c) => c.start).join(', ')}) are too fresh to judge — see the "hands off" item.`] : [])
           ],
           doThis: parts.length ? parts.join(' · ') : `Undo the changes made after ${G.end}: ${Array.from(new Set(v.clusters.filter((c) => c.start > G.end).flatMap((c) => c.changes))).slice(0, 5).join('; ')}.`,
@@ -1953,7 +2217,7 @@ function buildFindings(
           : tr.to.stats.pno > tr.from.stats.pno
             ? `Scaled safely: spend ${tr.dCost >= 0 ? '+' : ''}${fmtInt(tr.dCost)} CZK/day and PNO stayed under target (${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}${fmtPnoRange(tr.to.stats)}, ROAS ${fmtRoas(tr.from.stats.roas)} → ${fmtRoas(tr.to.stats.roas)}).`
             : `Worked: PNO ${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}${fmtPnoRange(tr.to.stats)}, ROAS ${fmtRoas(tr.from.stats.roas)} → ${fmtRoas(tr.to.stats.roas)}.`,
-        numbers: [tr.reason, `Before: ${tr.from.start} → ${tr.from.end} (${tr.from.stats.n} days) · After: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days${tr.lumpy ? ', few orders / one dominant day' : ''})`],
+        numbers: [tr.reason, ...(tr.drivers && tr.drivers.valid ? ['Why: ' + tr.drivers.why] : []), `Before: ${tr.from.start} → ${tr.from.end} (${tr.from.stats.n} days) · After: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days${tr.lumpy ? ', few orders / one dominant day' : ''})`],
         doThis: 'Keep this setting, and reuse the pattern on similar campaigns / the next season.',
         rule: tr.confidence === 'low' ? 'Indicative only (short period, wide interval) — confirm on the next data refresh before copying it.' : 'Re-verify at the next audit; a different season can change the result.',
         confidence: tr.confidence,
@@ -1981,7 +2245,7 @@ function buildFindings(
           plain: tr.valuePoor
             ? `It made the campaign far less efficient: ${tr.reason}`
             : `It cost about ${fmtInt(costOver)} CZK more than the target allowed (PNO ${fmtPno(tr.from.stats.pno)} → ${fmtPno(tr.to.stats.pno)}).`,
-          numbers: [tr.reason, `Period: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days)${tr.stillActive ? ' · setting is STILL IN EFFECT' : ' · already undone or changed since'}`],
+          numbers: [tr.reason, ...(tr.drivers && tr.drivers.valid ? ['Why: ' + tr.drivers.why] : []), `Period: ${tr.to.start} → ${tr.to.end} (${tr.to.stats.n} days)${tr.stillActive ? ' · setting is STILL IN EFFECT' : ' · already undone or changed since'}`],
           doThis: tr.stillActive ? 'Check whether this setting is still intended — the evidence says it hurt.' : 'Add it to the "do not repeat" list for this account.',
           rule: 'If you test it again: cap the daily budget, define the stop-loss before launch and test it alone (not in a bundle with other changes).',
           confidence: tr.confidence, impact: costOver
@@ -2116,7 +2380,7 @@ interface ExportSpec {
   kind: FileKind;
   n: number;
   title: string;
-  need: 'required' | 'recommended';
+  need: 'required' | 'drivers';
   usedFor: string;
   where: string[];
   rows?: string[];
@@ -2204,8 +2468,8 @@ const EXPORT_SPECS: ExportSpec[] = [
     kind: 'convAction',
     n: 4,
     title: 'Conversion action × Day × Campaign',
-    need: 'recommended',
-    usedFor: 'Separates real purchases from micro-conversions (calls, directions, store visits) that inflate conversion counts, and flags value-poor campaigns.',
+    need: 'drivers',
+    usedFor: 'Required for the Drivers tab: separates real purchases from micro-conversions (calls, directions, store visits) that inflate conversion counts, so the split into cost per click, conversion rate and order value is trustworthy. Also flags value-poor campaigns.',
     where: [
       'Campaigns → Insights & reports → Report editor → Custom → Table.',
       'Drag the Rows below into Rows (in this order) and the Columns below into Columns.',
@@ -2218,7 +2482,7 @@ const EXPORT_SPECS: ExportSpec[] = [
       'Line 3: Campaign, Campaign state, Campaign type, Day, Conversion action, Conversions, Conv. value',
       'At least one conversion action with "purchase" in its name'
     ],
-    gotchas: ['Optional — without it the tool still works on value-based PNO / ROAS, but cannot separate purchases from micro-conversions.'],
+    gotchas: ['Without it the Action plan still works on value-based PNO / ROAS, but the Drivers split would run on ALL conversions and can mislead (in some campaigns most conversions are micro-conversions).'],
     tip: REPORT_EDITOR_TIP
   }
 ];
@@ -2308,6 +2572,7 @@ function ChipRow({ label, items, strong }: { label: string; items: string[]; str
 
 function FileCard({ spec, info, open, onToggle, range }: { spec: ExportSpec; info: LoadedInfo | null; open: boolean; onToggle: () => void; range: string }) {
   const badgeColor = spec.need === 'required' ? COLORS.coral : COLORS.amber;
+  const badgeText = spec.need === 'required' ? 'REQUIRED' : 'REQUIRED FOR DRIVERS';
   const blocking = info !== null && info.rows === 0;
   const borderColor = info === null ? COLORS.border : blocking ? COLORS.coralDim : COLORS.tealDim;
   const usesRange = spec.kind !== 'campaigns';
@@ -2315,7 +2580,7 @@ function FileCard({ spec, info, open, onToggle, range }: { spec: ExportSpec; inf
     <div style={{ ...panel, borderColor, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.65 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
         <span style={{ fontFamily: FONT_DISPLAY, fontSize: 18, color: COLORS.textPrimary }}>{spec.n}. {spec.title}</span>
-        <Chip color={badgeColor}>{spec.need === 'required' ? 'REQUIRED' : 'RECOMMENDED'}</Chip>
+        <Chip color={badgeColor}>{badgeText}</Chip>
         {info !== null && !blocking && <Chip color={COLORS.green}>loaded</Chip>}
         {blocking && <Chip color={COLORS.coral}>no usable rows</Chip>}
       </div>
@@ -2712,9 +2977,223 @@ function RegimesView({ A, target }: { A: Analysis; target: number }) {
                   </div>
                   <div style={{ color: COLORS.textPrimary }}>{tr.changes.join(' · ')}</div>
                   <div>{tr.reason}</div>
+                  {tr.drivers && tr.drivers.valid && <div style={{ marginTop: 4, color: COLORS.textMuted }}>Why: {tr.drivers.why}</div>}
                 </div>
               );
             })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+
+// ----------------------------------------------------------------------------
+// Drivers — why did PNO / value move?
+// ----------------------------------------------------------------------------
+
+function DriverBar({ value, max, color }: { value: number; max: number; color: string }) {
+  const w = max > 0 ? Math.min(50, (Math.abs(value) / max) * 50) : 0;
+  return (
+    <div style={{ position: 'relative', height: 14, minWidth: 200, backgroundColor: COLORS.bgPanelRaised, borderRadius: 2 }}>
+      <div style={{ position: 'absolute', left: '50%', top: 0, bottom: 0, width: 1, backgroundColor: COLORS.borderLight }} />
+      <div style={{ position: 'absolute', top: 2, bottom: 2, left: value >= 0 ? '50%' : `${50 - w}%`, width: `${w}%`, backgroundColor: color, borderRadius: 1 }} />
+    </div>
+  );
+}
+
+function DriversView({ A, target }: { A: Analysis; target: number }) {
+  const [sel, setSel] = useState<string>(A.campaigns[0]?.campaign ?? '');
+  const [cmp, setCmp] = useState<string>('window');
+  const view = A.campaigns.find((v) => v.campaign === sel) ?? A.campaigns[0];
+  const mature = useMemo(() => (view ? view.daily.filter((d) => d.date <= A.matureEnd) : []), [view, A.matureEnd]);
+  const first = mature[0]?.date ?? '';
+  const last = mature[mature.length - 1]?.date ?? '';
+  const [aFrom, setAFrom] = useState('');
+  const [aTo, setATo] = useState('');
+  const [bFrom, setBFrom] = useState('');
+  const [bTo, setBTo] = useState('');
+
+  const custom = useMemo<Drivers | null>(() => {
+    if (cmp !== 'custom' || !view) return null;
+    const a = mature.filter((d) => d.date >= aFrom && d.date <= aTo);
+    const b = mature.filter((d) => d.date >= bFrom && d.date <= bTo);
+    return computeDrivers(a, b, A.haveActions);
+  }, [cmp, view, mature, aFrom, aTo, bFrom, bTo, A.haveActions]);
+
+  if (!view) return null;
+  const options: { key: string; label: string; d: Drivers | null }[] = [
+    { key: 'window', label: `Last ${A.params.windowDays} days vs the ${A.params.windowDays} days before`, d: view.drivers },
+    ...view.transitions.slice().reverse().map((tr, i) => ({
+      key: `t${view.transitions.length - 1 - i}`,
+      label: `${tr.clusterStart} · ${tr.changes.slice(0, 2).join(' · ')}${tr.changes.length > 2 ? ' …' : ''}`,
+      d: tr.drivers ?? null
+    })),
+    { key: 'custom', label: 'Custom periods…', d: null }
+  ];
+  const chosen = options.find((o) => o.key === cmp) ?? options[0];
+  const d: Drivers | null = cmp === 'custom' ? custom : chosen.d;
+  const selStyle: CSSProperties = { fontFamily: FONT_MONO, fontSize: 12, padding: '8px 10px', backgroundColor: COLORS.bgPanel, color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`, borderRadius: 3 };
+  const dateStyle: CSSProperties = { ...selStyle, padding: '6px 8px' };
+
+  const setCustomDefaults = () => {
+    if (!first || !last) return;
+    const half = Math.max(4, Math.floor(mature.length / 2));
+    const mid = mature[Math.max(0, mature.length - half - 1)]?.date ?? first;
+    const midNext = mature[Math.max(0, mature.length - half)]?.date ?? last;
+    setAFrom(first); setATo(mid); setBFrom(midNext); setBTo(last);
+  };
+
+  const maxContrib = d && d.valid ? Math.max(...d.factors.map((f) => Math.abs(f.contrib)), Math.abs(d.dValue), 1) : 1;
+  const maxLog = d && d.valid ? Math.max(...d.pnoParts.map((p) => Math.abs(p.log)), 0.01) : 1;
+  const bx = d?.before;
+  const ax = d?.after;
+  const rows: { label: string; b: string; a: string; chg: string }[] = [];
+  if (d && d.valid && bx && ax) {
+    const add = (label: string, x0: number | null, x1: number | null, f: (x: number) => string, withChg = true) => {
+      if (x0 === null || x1 === null) return;
+      rows.push({ label, b: f(x0), a: f(x1), chg: withChg ? fmtChg(x0, x1) : '' });
+    };
+    const pp = (x: number) => (x * 100).toFixed(0) + '%';
+    add('Cost / day', bx.cost, ax.cost, fmtInt);
+    add('Conversion value / day', bx.value, ax.value, fmtInt);
+    add(d.basis === 'purchases' ? 'Purchases / day' : 'Conversions / day', bx.orders, ax.orders, (x) => x.toFixed(2));
+    add('PNO', bx.pno, ax.pno, fmtPno, false);
+    add('ROAS', 1 / bx.pno, 1 / ax.pno, fmtRoas, false);
+    add('Impressions / day', bx.impr, ax.impr, fmtInt);
+    add('Eligible impressions / day', bx.elig, ax.elig, fmtInt);
+    add('Impression share', bx.is, ax.is, pp, false);
+    add('Lost IS · rank', bx.lostRank, ax.lostRank, pp, false);
+    add('Lost IS · budget', bx.lostBudget, ax.lostBudget, pp, false);
+    add('CTR', bx.ctr, ax.ctr, fmtRate);
+    add('Cost per click', bx.cpc, ax.cpc, (x) => x.toFixed(2));
+    add(d.basis === 'purchases' ? 'Purchase conversion rate' : 'Conversion rate', bx.cvr, ax.cvr, fmtRate);
+    add('Order value', bx.aov, ax.aov, fmtInt);
+  }
+
+  return (
+    <div>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 14 }}>
+        <select aria-label="Campaign" value={view.campaign} onChange={(e) => { setSel(e.target.value); setCmp('window'); }} style={selStyle}>
+          {A.campaigns.map((v) => <option key={v.campaign} value={v.campaign}>{shortName(v.campaign)}</option>)}
+        </select>
+        <select
+          aria-label="Comparison"
+          value={cmp}
+          onChange={(e) => { setCmp(e.target.value); if (e.target.value === 'custom' && !aFrom) setCustomDefaults(); }}
+          style={{ ...selStyle, maxWidth: 560 }}
+        >
+          {options.map((o) => <option key={o.key} value={o.key}>{o.label}</option>)}
+        </select>
+      </div>
+
+      {cmp === 'custom' && (
+        <div style={{ ...panel, marginBottom: 14, display: 'flex', gap: 18, flexWrap: 'wrap', alignItems: 'center', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          <span>Before <input type="date" value={aFrom} min={first} max={last} onChange={(e) => setAFrom(e.target.value)} style={dateStyle} /> → <input type="date" value={aTo} min={first} max={last} onChange={(e) => setATo(e.target.value)} style={dateStyle} /></span>
+          <span>After <input type="date" value={bFrom} min={first} max={last} onChange={(e) => setBFrom(e.target.value)} style={dateStyle} /> → <input type="date" value={bTo} min={first} max={last} onChange={(e) => setBTo(e.target.value)} style={dateStyle} /></span>
+          <span style={{ color: COLORS.textMuted }}>Only final days ({first} → {last}) are used.</span>
+        </div>
+      )}
+
+      {!A.haveActions && (
+        <div style={{ ...panel, borderColor: COLORS.amberDim, color: COLORS.amber, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 14, lineHeight: 1.7 }}>
+          File 4 (Conversion action × Day) is not loaded. The split below uses ALL conversions, including micro-conversions (store visits, directions, calls), and can be badly misleading — in some campaigns 70–80 % of conversions are not purchases. Load file 4 for a reliable split.
+        </div>
+      )}
+
+      {view.valuePoor && (
+        <div style={{ ...panel, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          This campaign records almost no conversion value (value-poor), so a value-based split is not meaningful.
+        </div>
+      )}
+
+      {!view.valuePoor && (!d || !d.valid) && (
+        <div style={{ ...panel, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+          {d ? d.reason : cmp === 'custom' ? 'Pick two periods.' : 'Not enough final days for this comparison (each period needs at least 4).'}
+        </div>
+      )}
+
+      {d && d.valid && bx && ax && !view.valuePoor && (
+        <div style={{ display: 'grid', gap: 20 }}>
+          <div style={{ ...panel, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+            <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+              <span style={{ ...labelStyle }}>Why</span>
+              {d.diagnosis && <Chip color={COLORS.amber}>{d.diagnosis.label.split(':')[0]}</Chip>}
+              {d.thin && <Chip color={COLORS.textMuted}>few orders — indicative</Chip>}
+              <Chip color={COLORS.textMuted}>{d.basis === 'purchases' ? 'purchases only' : 'all conversions'}</Chip>
+              <Chip color={COLORS.textMuted}>{d.layer === 'is' ? 'with impression share' : 'no impression share → reach'}</Chip>
+            </div>
+            <div style={{ color: COLORS.textPrimary }}>{d.why}</div>
+            <div style={{ color: COLORS.textMuted, marginTop: 6 }}>
+              Periods: {bx.n} days before → {ax.n} days after. The split is accounting (where the change came from), not proof of what caused it.
+            </div>
+          </div>
+
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(420px, 1fr))', gap: 20, alignItems: 'start' }}>
+            <div style={panel}>
+              <div style={{ ...labelStyle, marginBottom: 4 }}>Conversion value per day — what moved it</div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginBottom: 10 }}>
+                value = {d.layer === 'is' ? 'eligible impressions × impression share' : 'impressions'} × CTR × conversion rate × order value
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+                <tbody>
+                  {d.factors.map((f) => (
+                    <tr key={f.key}>
+                      <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>{f.label}</td>
+                      <td style={td}><DriverBar value={f.contrib} max={maxContrib} color={f.contrib >= 0 ? COLORS.teal : COLORS.coral} /></td>
+                      <td style={{ ...td, color: f.contrib >= 0 ? COLORS.teal : COLORS.coral }}>{f.contrib >= 0 ? '+' : '−'}{fmtInt(Math.abs(f.contrib))}</td>
+                    </tr>
+                  ))}
+                  <tr>
+                    <td style={{ ...td, textAlign: 'left', color: COLORS.textPrimary }}>Total change</td>
+                    <td style={td}><DriverBar value={d.dValue} max={maxContrib} color={d.dValue >= 0 ? COLORS.green : COLORS.coral} /></td>
+                    <td style={{ ...td, color: COLORS.textPrimary }}>{d.dValue >= 0 ? '+' : '−'}{fmtInt(Math.abs(d.dValue))}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+
+            <div style={panel}>
+              <div style={{ ...labelStyle, marginBottom: 4 }}>PNO {fmtPno(bx.pno)} → {fmtPno(ax.pno)} · ROAS {fmtRoas(1 / bx.pno)} → {fmtRoas(1 / ax.pno)}</div>
+              <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginBottom: 10 }}>
+                PNO = cost per click ÷ (conversion rate × order value). Bars to the right made PNO worse, to the left better (target {Math.round(target * 100)}%).
+              </div>
+              <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+                <tbody>
+                  {d.pnoParts.map((p) => {
+                    const total = sumOf(d.pnoParts.map((x) => Math.abs(x.log)));
+                    return (
+                      <tr key={p.key}>
+                        <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>{p.label}</td>
+                        <td style={td}><DriverBar value={p.log} max={maxLog} color={p.log >= 0 ? COLORS.coral : COLORS.teal} /></td>
+                        <td style={td}>{p.key === 'cvr' ? fmtRate(p.before) + ' → ' + fmtRate(p.after) : p.key === 'cpc' ? p.before.toFixed(2) + ' → ' + p.after.toFixed(2) : fmtInt(p.before) + ' → ' + fmtInt(p.after)}</td>
+                        <td style={td}>{total > 0 ? Math.round((Math.abs(p.log) / total) * 100) + '%' : '—'}</td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          <div style={{ ...panel, overflowX: 'auto' }}>
+            <div style={{ ...labelStyle, marginBottom: 8 }}>Before / after (per day, final days only)</div>
+            <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+              <thead>
+                <tr><th style={{ ...th, textAlign: 'left' }}>Metric</th><th style={th}>Before</th><th style={th}>After</th><th style={th}>Change</th></tr>
+              </thead>
+              <tbody>
+                {rows.map((r) => (
+                  <tr key={r.label}>
+                    <td style={{ ...td, textAlign: 'left' }}>{r.label}</td>
+                    <td style={td}>{r.b}</td>
+                    <td style={{ ...td, color: COLORS.textPrimary }}>{r.a}</td>
+                    <td style={td}>{r.chg}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
           </div>
         </div>
       )}
@@ -2784,7 +3263,7 @@ function LedgerView({ A }: { A: Analysis }) {
 // Page
 // ----------------------------------------------------------------------------
 
-type TabKey = 'plan' | 'score' | 'regimes' | 'ledger';
+type TabKey = 'plan' | 'score' | 'regimes' | 'drivers' | 'ledger';
 
 function suggestedRange(): string {
   const to = new Date();
@@ -2899,6 +3378,7 @@ export default function HistoryAuditorPage() {
     { key: 'plan', label: 'Action plan' },
     { key: 'score', label: 'Scorecard' },
     { key: 'regimes', label: 'Periods & change impact' },
+    { key: 'drivers', label: 'Drivers (why)' },
     { key: 'ledger', label: 'Change ledger' }
   ];
 
@@ -3001,7 +3481,7 @@ export default function HistoryAuditorPage() {
           <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 }}>
             Three steps: export the files as described below, drop them all here at once, read the Action plan.
             <br />
-            Each file is recognised by its columns. Files 1–3 are required, file 4 is recommended. Or click to browse.
+            Each file is recognised by its columns. Files 1–3 are required, file 4 is required for the Drivers tab. Or click to browse.
           </div>
         </div>
 
@@ -3024,6 +3504,12 @@ export default function HistoryAuditorPage() {
         {anyLoaded && requiredMissing.length > 0 && (
           <div style={{ ...panel, borderColor: COLORS.amberDim, color: COLORS.amber, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 16 }}>
             Still missing: {requiredMissing.map((k) => KIND_LABEL[k]).join(' · ')}.
+          </div>
+        )}
+
+        {anyLoaded && requiredMissing.length === 0 && !actions && (
+          <div style={{ ...panel, borderColor: COLORS.amberDim, color: COLORS.amber, fontFamily: FONT_MONO, fontSize: 12, marginBottom: 16 }}>
+            File 4 ({KIND_LABEL.convAction}) is missing — the Action plan works, but the Drivers tab would split on all conversions incl. micro-conversions. Add it for a reliable split.
           </div>
         )}
 
@@ -3061,6 +3547,7 @@ export default function HistoryAuditorPage() {
             {tab === 'plan' && <ActionPlan A={A} target={target} />}
             {tab === 'score' && <Scorecard A={A} target={target} />}
             {tab === 'regimes' && <RegimesView A={A} target={target} />}
+            {tab === 'drivers' && <DriversView A={A} target={target} />}
             {tab === 'ledger' && <LedgerView A={A} />}
 
             <div style={{ marginTop: 32, fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7, maxWidth: 820 }}>
