@@ -34,6 +34,10 @@
  *   - Segment mode (optional): campaigns are assigned to ST / GN / CW by name rules + campaign
  *     type; each segment has its own KPI (GN PNO/ROAS, CW PNO/ROAS/CPA + guardrails, ST impression
  *     share with a PNO guardrail). Setup is kept in localStorage and can be exported as JSON.
+ *   - Journal & follow-up: a plan can be saved to a per-client journal (browser storage + downloadable JSON,
+ *     nothing leaves the browser). The next export is compared with the latest older plan: was each item
+ *     executed (change history), what did it do, what did waiting cost, what is new / carried over / revised;
+ *     lessons (reuse / don't repeat) outlive the 90-day export window.
  *   - Target: PNO <= 30 % (ROAS >= 3.33, target ROAS 333 %) by default; PNO and ROAS
  *     are always shown together.
  * ----------------------------------------------------------------------------
@@ -2822,6 +2826,7 @@ interface Finding {
   impact: number; // CZK, used for ranking inside a tier
   status?: FindingStatus; // live read of a pending change (hands-off items)
   segment?: SegKey;
+  want?: Partial<Record<LeverKind, LeverVal>>; // lever values the advice asks for (used to check follow-up)
 }
 
 interface CampaignView {
@@ -3191,9 +3196,11 @@ function buildFindings(
         const parts: string[] = [];
         const budgetCur = v.budgetNow;
         let hedge: number | null = null;
+        const want: Partial<Record<LeverKind, LeverVal>> = {};
         if (G.stats.budget !== null && budgetCur !== null && budgetCur > G.stats.budget * 1.15) {
           hedge = fresh ? Math.round((G.stats.budget * 1.5) / 10) * 10 : Math.round(G.stats.budget / 10) * 10;
           restoredBudget.set(v.campaign, hedge);
+          want.budget = hedge;
           parts.push(`Daily budget ${fmtInt(budgetCur)} → ${fmtInt(hedge)} CZK${fresh ? ` (proven level was ${fmtInt(G.stats.budget)}; the extra 50 % keeps the newest test alive)` : ''}`);
         }
         (['troas', 'bidstrat', 'aimax'] as LeverKind[]).forEach((k) => {
@@ -3203,6 +3210,7 @@ function buildFindings(
           const isFresh = le !== null && le >= addDays(maxDay, -13);
           if (was === undefined || cur === undefined || isFresh) return;
           const same = k === 'aimax' ? Boolean(cur) === Boolean(was) : sameLever(cur as LeverVal, was);
+          if (!same) want[k] = was as LeverVal;
           if (!same) parts.push(`${k === 'troas' ? 'Target ROAS' : k === 'bidstrat' ? 'Bidding' : 'AI Max'}: ${leverToText(k, cur as LeverVal)} → ${leverToText(k, was)}`);
         });
         const evid = v.transitions.filter((tr) => tr.verdict === 'revert' && tr.stillActive && tr.to.index > G.index && tr.to.index <= L.index && (tr.confidence === 'high' || tr.confidence === 'medium'));
@@ -3221,7 +3229,7 @@ function buildFindings(
           ],
           doThis: parts.length ? parts.join(' · ') : `Undo the changes made after ${G.end}: ${Array.from(new Set(v.clusters.filter((c) => c.start > G.end).flatMap((c) => c.changes))).slice(0, 5).join('; ')}.`,
           rule: `Re-check after 14 days. Step the budget up again only in steps of ≤30 % and keep a step only if the extra spend returns ROAS ≥ ${be.toFixed(2)} (break-even for PNO ${Math.round(t * 100)}%).`,
-          confidence: conf, impact: v.excess
+          confidence: conf, impact: v.excess, want: Object.keys(want).length ? want : undefined
         });
       }
     }
@@ -3524,6 +3532,785 @@ function findingsToCsv(findings: Finding[]): string {
   const header = ['Tier', 'Segment', 'Campaign', 'Title', 'Status', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
   const rows = findings.map((f) => [f.tier, f.segment && f.segment !== 'NONE' ? f.segment : '', f.campaign ?? '', f.title, f.status ? f.status.label : '', f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
   return [header, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+}
+// ============================================================================
+// ENGINE · PART H — journal: saved plans, follow-up, lessons
+//
+// The journal is a small JSON document kept per client (browser storage + download/import). It holds only what the
+// next session needs, never raw daily data:
+//   snapshots  one per saved plan: the plan items (stable keys), the campaign settings and 28-day numbers at that time
+//   decisions  what the media buyer said about each item of a snapshot (done / skip / later)
+//   lessons    reuse / don't-repeat knowledge that outlives the 90-day export window
+// Follow-up = the new exports compared with the latest older snapshot: was each item executed (ledger), what did
+// it do (transition engine), what did not doing it cost, and what is new. Observational, not causal.
+// ============================================================================
+
+type ItemKind =
+  | 'rollback' | 'stoploss' | 'pause' | 'growBids' | 'raiseBudget' | 'handsOff'
+  | 'micro' | 'valuePoor' | 'thin' | 'reuse' | 'avoid' | 'stIs' | 'guardrail'
+  | 'tracking' | 'unexplained' | 'saturation' | 'spike' | 'other';
+
+type DecisionStatus = 'done' | 'skip' | 'later';
+
+interface Decision {
+  status: DecisionStatus;
+  date: string; // when the buyer marked it (YYYY-MM-DD)
+  note?: string;
+}
+
+interface SnapItem {
+  key: string;
+  kind: ItemKind;
+  tier: Tier;
+  campaign: string | null;
+  title: string;
+  doThis: string;
+  impact: number;
+  confidence: Confidence | null;
+  pnoThen: number | null;
+  excessThen: number | null;
+  want?: Partial<Record<LeverKind, number | string | boolean>>; // lever values the advice asked for
+}
+
+interface SnapCampaign {
+  segment: SegKey;
+  target: number;
+  budget: number | null;
+  troas: number | null;
+  bidType: string | null;
+  aov: number | null;
+  decisionDate: string | null;
+  n: number;
+  cost: number;
+  value: number;
+  pno: number | null;
+  roas: number | null;
+  cpa: number | null;
+  isW: number | null;
+}
+
+interface Snapshot {
+  id: string; // = dataEnd (a second save for the same data replaces the first)
+  createdAt: string;
+  dataEnd: string;
+  matureEnd: string;
+  windowDays: number;
+  globalTarget: number;
+  segEnabled: boolean;
+  account: { cost: number; value: number; pno: number | null; roas: number | null };
+  campaigns: Record<string, SnapCampaign>;
+  items: SnapItem[];
+}
+
+interface Lesson {
+  key: string;
+  kind: 'reuse' | 'avoid';
+  campaign: string | null;
+  text: string;
+  since: string;
+  source: 'analysis' | 'followup';
+}
+
+interface Journal {
+  version: 1;
+  label: string;
+  campaignNames: string[];
+  snapshots: Snapshot[];
+  decisions: Record<string, Decision>; // `${snapshotId}::${itemKey}`
+  lessons: Lesson[];
+}
+
+const MAX_SNAPSHOTS = 12;
+const MAX_LESSONS = 100;
+const MAX_ITEMS = 120;
+const JOURNAL_MATCH_MIN = 0.5;
+
+// ---------------------------------------------------------------------------------------------------------------
+// item identity
+// ---------------------------------------------------------------------------------------------------------------
+
+function classifyKind(f: Finding): ItemKind {
+  if (f.tier === 'reuse') return 'reuse';
+  if (f.tier === 'avoid') return 'avoid';
+  const t = f.title.toLowerCase();
+  if (/roll back to the setup/.test(t)) return 'rollback';
+  if (/stop-loss hit/.test(t)) return 'stoploss';
+  if (/: pause it$/.test(t)) return 'pause';
+  if (/grow it through bids/.test(t)) return 'growBids';
+  if (/raise the budget in steps/.test(t)) return 'raiseBudget';
+  if (/hands off until/.test(t)) return 'handsOff';
+  if (/micro-conversions/.test(t)) return 'micro';
+  if (/no real value on its conversions/.test(t)) return 'valuePoor';
+  if (/evidence is too thin/.test(t)) return 'thin';
+  if (/impression share|impression-share/.test(t)) return 'stIs';
+  if (/guardrail broken/.test(t)) return 'guardrail';
+  if (/no sales for \d+ days/.test(t)) return 'tracking';
+  if (/unexplained drop/.test(t)) return 'unexplained';
+  if (/saturation/.test(t)) return 'saturation';
+  if (/unusually high spend/.test(t)) return 'spike';
+  return 'other';
+}
+
+function slugOf(s: string, keepDigits: boolean): string {
+  let x = s.toLowerCase().replace(/\(\d{4}-\d{2}-\d{2}\)/g, '').replace(/\d{4}-\d{2}-\d{2}/g, '').replace(/ — don't repeat/g, '');
+  x = keepDigits ? x.replace(/[^a-z0-9%→>]+/g, ' ') : x.replace(/[^a-z]+/g, ' ');
+  return x.trim().split(/\s+/).slice(0, 12).join('-');
+}
+
+/** Stable across sessions: same campaign + same kind of advice ⇒ same key, whatever the numbers and dates are. */
+function itemKey(f: Finding): string {
+  const kind = classifyKind(f);
+  const camp = f.campaign ?? 'account';
+  let body = f.title;
+  if (f.campaign) {
+    const cn = shortName(f.campaign) + ': ';
+    if (body.startsWith(cn)) body = body.slice(cn.length);
+  }
+  if (kind === 'reuse' || kind === 'avoid') return `${camp}|${kind}|${slugOf(body, true)}`;
+  if (kind === 'stIs' || kind === 'guardrail' || kind === 'other') return `${camp}|${kind}|${slugOf(body, false)}`;
+  return `${camp}|${kind}`;
+}
+
+function decisionKey(snapId: string, key: string): string {
+  return `${snapId}::${key}`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// snapshot
+// ---------------------------------------------------------------------------------------------------------------
+
+function cutStr(s: string, n: number): string {
+  return s.length > n ? s.slice(0, n - 1) + '…' : s;
+}
+function finiteOrNull(x: number | null | undefined): number | null {
+  return typeof x === 'number' && Number.isFinite(x) ? x : null;
+}
+
+function cleanWant(w: Finding['want']): SnapItem['want'] {
+  if (!w) return undefined;
+  const out: NonNullable<SnapItem['want']> = {};
+  (['budget', 'troas', 'bidstrat', 'aimax'] as LeverKind[]).forEach((k) => {
+    const x = w[k];
+    if (typeof x === 'number' && Number.isFinite(x)) out[k] = x;
+    else if (typeof x === 'string' || typeof x === 'boolean') out[k] = x;
+  });
+  return Object.keys(out).length ? out : undefined;
+}
+
+function makeSnapshot(A: Analysis, createdAt: string): Snapshot {
+  const campaigns: Record<string, SnapCampaign> = {};
+  for (const v of A.campaigns) {
+    campaigns[v.campaign] = {
+      segment: v.segment,
+      target: v.target,
+      budget: finiteOrNull(v.budgetNow),
+      troas: finiteOrNull(v.troasNow),
+      bidType: v.bidType,
+      aov: finiteOrNull(v.aov),
+      decisionDate: v.decisionDate,
+      n: v.win.n,
+      cost: v.win.cost,
+      value: v.win.value,
+      pno: finiteOrNull(v.win.pno),
+      roas: finiteOrNull(v.win.roas),
+      cpa: finiteOrNull(v.cpa),
+      isW: finiteOrNull(v.isW)
+    };
+  }
+  const seen = new Set<string>();
+  const items: SnapItem[] = [];
+  for (const f of A.findings) {
+    const key = itemKey(f);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const v = f.campaign ? A.campaigns.find((c) => c.campaign === f.campaign) : undefined;
+    items.push({
+      key,
+      kind: classifyKind(f),
+      tier: f.tier,
+      campaign: f.campaign,
+      title: cutStr(f.title, 220),
+      doThis: cutStr(f.doThis, 400),
+      impact: Math.round(f.impact),
+      confidence: f.confidence,
+      pnoThen: v ? finiteOrNull(v.win.pno) : null,
+      excessThen: v ? Math.round(v.excess) : null,
+      want: cleanWant(f.want)
+    });
+    if (items.length >= MAX_ITEMS) break;
+  }
+  return {
+    id: A.maxDay,
+    createdAt,
+    dataEnd: A.maxDay,
+    matureEnd: A.matureEnd,
+    windowDays: A.params.windowDays,
+    globalTarget: A.params.target,
+    segEnabled: A.segEnabled,
+    account: { cost: A.account.cost, value: A.account.value, pno: finiteOrNull(A.account.pno), roas: finiteOrNull(A.account.roas) },
+    campaigns,
+    items
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// journal housekeeping
+// ---------------------------------------------------------------------------------------------------------------
+
+function emptyJournal(label: string, A: Analysis): Journal {
+  return { version: 1, label, campaignNames: A.campaigns.map((c) => c.campaign).sort(), snapshots: [], decisions: {}, lessons: [] };
+}
+
+function jaccard(a: string[], b: string[]): number {
+  if (!a.length || !b.length) return 0;
+  const sa = new Set(a);
+  const sb = new Set(b);
+  let inter = 0;
+  sa.forEach((x) => {
+    if (sb.has(x)) inter++;
+  });
+  return inter / (sa.size + sb.size - inter);
+}
+
+/** Index of the journal whose campaign list overlaps the loaded data most (≥ 50 %), or −1. */
+function matchJournal(list: Journal[], A: Analysis): number {
+  const names = A.campaigns.map((c) => c.campaign);
+  let best = -1;
+  let bestJ = JOURNAL_MATCH_MIN - 1e-9;
+  list.forEach((j, i) => {
+    const s = jaccard(j.campaignNames, names);
+    if (s > bestJ) {
+      bestJ = s;
+      best = i;
+    }
+  });
+  return best;
+}
+
+function isStr(x: unknown): x is string {
+  return typeof x === 'string';
+}
+function isNum(x: unknown): x is number {
+  return typeof x === 'number' && Number.isFinite(x);
+}
+function isRec(x: unknown): x is Record<string, unknown> {
+  return typeof x === 'object' && x !== null && !Array.isArray(x);
+}
+const DAY_RE = /^\d{4}-\d{2}-\d{2}$/;
+const TIERS_OK: Tier[] = ['now', 'week', 'wait', 'reuse', 'avoid', 'info'];
+const KINDS_OK: ItemKind[] = ['rollback', 'stoploss', 'pause', 'growBids', 'raiseBudget', 'handsOff', 'micro', 'valuePoor', 'thin', 'reuse', 'avoid', 'stIs', 'guardrail', 'tracking', 'unexplained', 'saturation', 'spike', 'other'];
+const SEGS_OK: SegKey[] = ['ST', 'GN', 'CW', 'NONE'];
+
+function normalizeSnapshot(raw: unknown): Snapshot | null {
+  if (!isRec(raw) || !isStr(raw.dataEnd) || !DAY_RE.test(raw.dataEnd)) return null;
+  const items: SnapItem[] = [];
+  if (Array.isArray(raw.items)) {
+    for (const it of raw.items.slice(0, MAX_ITEMS)) {
+      if (!isRec(it) || !isStr(it.key) || !isStr(it.title)) continue;
+      const kind = KINDS_OK.includes(it.kind as ItemKind) ? (it.kind as ItemKind) : 'other';
+      const tier = TIERS_OK.includes(it.tier as Tier) ? (it.tier as Tier) : 'info';
+      const conf = it.confidence === 'high' || it.confidence === 'medium' || it.confidence === 'low' ? it.confidence : null;
+      items.push({
+        key: cutStr(it.key, 300),
+        kind,
+        tier,
+        campaign: isStr(it.campaign) ? it.campaign : null,
+        title: cutStr(it.title, 220),
+        doThis: isStr(it.doThis) ? cutStr(it.doThis, 400) : '',
+        impact: isNum(it.impact) ? it.impact : 0,
+        confidence: conf,
+        pnoThen: numOrNull(it.pnoThen),
+        excessThen: numOrNull(it.excessThen),
+        want: isRec(it.want) ? cleanWant(it.want as Finding['want']) : undefined
+      });
+    }
+  }
+  const campaigns: Record<string, SnapCampaign> = {};
+  if (isRec(raw.campaigns)) {
+    for (const [name, c] of Object.entries(raw.campaigns)) {
+      if (!isRec(c)) continue;
+      campaigns[name] = {
+        segment: SEGS_OK.includes(c.segment as SegKey) ? (c.segment as SegKey) : 'GN',
+        target: isNum(c.target) && c.target > 0 ? c.target : 0.3,
+        budget: numOrNull(c.budget),
+        troas: numOrNull(c.troas),
+        bidType: isStr(c.bidType) ? c.bidType : null,
+        aov: numOrNull(c.aov),
+        decisionDate: isStr(c.decisionDate) && DAY_RE.test(c.decisionDate) ? c.decisionDate : null,
+        n: isNum(c.n) ? c.n : 0,
+        cost: isNum(c.cost) ? c.cost : 0,
+        value: isNum(c.value) ? c.value : 0,
+        pno: numOrNull(c.pno),
+        roas: numOrNull(c.roas),
+        cpa: numOrNull(c.cpa),
+        isW: numOrNull(c.isW)
+      };
+    }
+  }
+  const acc = isRec(raw.account) ? raw.account : {};
+  return {
+    id: raw.dataEnd,
+    createdAt: isStr(raw.createdAt) && DAY_RE.test(raw.createdAt) ? raw.createdAt : raw.dataEnd,
+    dataEnd: raw.dataEnd,
+    matureEnd: isStr(raw.matureEnd) && DAY_RE.test(raw.matureEnd) ? raw.matureEnd : raw.dataEnd,
+    windowDays: isNum(raw.windowDays) ? raw.windowDays : 28,
+    globalTarget: isNum(raw.globalTarget) && raw.globalTarget > 0 ? raw.globalTarget : 0.3,
+    segEnabled: raw.segEnabled === true,
+    account: { cost: isNum(acc.cost) ? acc.cost : 0, value: isNum(acc.value) ? acc.value : 0, pno: numOrNull(acc.pno), roas: numOrNull(acc.roas) },
+    campaigns,
+    items
+  };
+}
+
+/** Validates an imported / stored journal; returns the cleaned journal or an error message. */
+function normalizeJournal(raw: unknown): Journal | string {
+  if (!isRec(raw)) return 'This is not a journal file (expected a JSON object).';
+  if (raw.version !== 1) return 'Unknown journal version — this file was not made by the History Auditor.';
+  const snaps: Snapshot[] = [];
+  if (Array.isArray(raw.snapshots)) {
+    for (const s of raw.snapshots) {
+      const n = normalizeSnapshot(s);
+      if (n) snaps.push(n);
+    }
+  }
+  const byId = new Map<string, Snapshot>();
+  snaps.forEach((s) => byId.set(s.id, s));
+  const snapshots = Array.from(byId.values()).sort((a, b) => (a.dataEnd < b.dataEnd ? -1 : 1)).slice(-MAX_SNAPSHOTS);
+  const decisions: Record<string, Decision> = {};
+  if (isRec(raw.decisions)) {
+    for (const [k, d] of Object.entries(raw.decisions)) {
+      if (!isRec(d)) continue;
+      if (d.status !== 'done' && d.status !== 'skip' && d.status !== 'later') continue;
+      decisions[cutStr(k, 400)] = { status: d.status, date: isStr(d.date) && DAY_RE.test(d.date) ? d.date : '1970-01-01', note: isStr(d.note) && d.note ? cutStr(d.note, 300) : undefined };
+    }
+  }
+  const lessons: Lesson[] = [];
+  if (Array.isArray(raw.lessons)) {
+    for (const l of raw.lessons.slice(0, MAX_LESSONS)) {
+      if (!isRec(l) || !isStr(l.key) || !isStr(l.text)) continue;
+      if (l.kind !== 'reuse' && l.kind !== 'avoid') continue;
+      lessons.push({
+        key: cutStr(l.key, 300),
+        kind: l.kind,
+        campaign: isStr(l.campaign) ? l.campaign : null,
+        text: cutStr(l.text, 400),
+        since: isStr(l.since) && DAY_RE.test(l.since) ? l.since : '1970-01-01',
+        source: l.source === 'followup' ? 'followup' : 'analysis'
+      });
+    }
+  }
+  const names = Array.isArray(raw.campaignNames) ? raw.campaignNames.filter(isStr).slice(0, 2000) : [];
+  return { version: 1, label: isStr(raw.label) && raw.label.trim() ? cutStr(raw.label.trim(), 80) : 'Journal', campaignNames: names, snapshots, decisions, lessons };
+}
+
+function mergeLessons(a: Lesson[], b: Lesson[]): Lesson[] {
+  const m = new Map<string, Lesson>();
+  for (const l of a.concat(b)) {
+    const prev = m.get(l.key);
+    if (!prev || l.since > prev.since || (l.since === prev.since && l.source === 'followup')) m.set(l.key, l);
+  }
+  return Array.from(m.values()).sort((x, y) => (x.since < y.since ? 1 : -1)).slice(0, MAX_LESSONS);
+}
+
+/** Union of two journals of the same client (import into an existing journal). */
+function mergeJournals(a: Journal, b: Journal): Journal {
+  const snaps = new Map<string, Snapshot>();
+  a.snapshots.forEach((s) => snaps.set(s.id, s));
+  b.snapshots.forEach((s) => {
+    const prev = snaps.get(s.id);
+    if (!prev || s.createdAt >= prev.createdAt) snaps.set(s.id, s);
+  });
+  const decisions: Record<string, Decision> = { ...a.decisions };
+  for (const [k, d] of Object.entries(b.decisions)) {
+    const prev = decisions[k];
+    if (!prev || d.date >= prev.date) decisions[k] = d;
+  }
+  return {
+    version: 1,
+    label: a.label,
+    campaignNames: Array.from(new Set(a.campaignNames.concat(b.campaignNames))).sort(),
+    snapshots: Array.from(snaps.values()).sort((x, y) => (x.dataEnd < y.dataEnd ? -1 : 1)).slice(-MAX_SNAPSHOTS),
+    decisions,
+    lessons: mergeLessons(a.lessons, b.lessons)
+  };
+}
+
+/** Saves (or replaces) the snapshot for the loaded data; refreshes the campaign list and the analysis lessons. */
+function saveSnapshotInto(j: Journal, A: Analysis, createdAt: string, fu: FollowUp | null): Journal {
+  const snap = makeSnapshot(A, createdAt);
+  const snaps = j.snapshots.filter((s) => s.id !== snap.id).concat([snap]).sort((x, y) => (x.dataEnd < y.dataEnd ? -1 : 1)).slice(-MAX_SNAPSHOTS);
+  const names = Array.from(new Set(j.campaignNames.concat(A.campaigns.map((c) => c.campaign)))).sort();
+  let lessons = mergeLessons(j.lessons, lessonsFromAnalysis(A));
+  if (fu) lessons = mergeLessons(lessons, fu.lessons);
+  return { ...j, campaignNames: names, snapshots: snaps, lessons };
+}
+
+function setDecision(j: Journal, snapId: string, key: string, d: Decision | null): Journal {
+  const decisions = { ...j.decisions };
+  const k = decisionKey(snapId, key);
+  if (d) decisions[k] = d;
+  else delete decisions[k];
+  return { ...j, decisions };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// lessons
+// ---------------------------------------------------------------------------------------------------------------
+
+function lessonsFromAnalysis(A: Analysis): Lesson[] {
+  const out: Lesson[] = [];
+  for (const f of A.findings) {
+    if (f.tier !== 'reuse' && f.tier !== 'avoid') continue;
+    out.push({ key: itemKey(f), kind: f.tier, campaign: f.campaign, text: cutStr(f.title + ' — ' + (f.numbers[0] ?? f.plain), 400), since: A.maxDay, source: 'analysis' });
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// follow-up
+// ---------------------------------------------------------------------------------------------------------------
+
+type FuStatus =
+  | 'helped' | 'hurt' | 'noeffect' | 'early' | 'doneUnverified'
+  | 'respected' | 'broken' | 'notdone' | 'resolved' | 'skipped' | 'missing';
+
+interface FollowItem {
+  key: string;
+  item: SnapItem;
+  decision: Decision | null;
+  status: FuStatus;
+  headline: string;
+  detail: string[];
+  executed: { start: string; text: string; predates: boolean }[];
+  conf: Confidence | null; // confidence of the engine's verdict on the executed change
+  waitCost: number | null; // spend above the campaign's target since the plan, when it was not acted on
+}
+
+interface FollowUp {
+  base: Snapshot;
+  newDays: number; // calendar days of data after the plan's data
+  matureNew: number; // of which mature
+  tooEarly: boolean;
+  items: FollowItem[]; // actionable items
+  informational: SnapItem[]; // items that are knowledge, not actions (micro, value-poor, reuse, avoid ...)
+  counts: Record<FuStatus, number>;
+  waitCostTotal: number;
+  account: { pnoThen: number | null; pnoNow: number; roasThen: number | null; roasNow: number | null };
+  unplanned: { campaign: string; start: string; text: string }[];
+  caveats: string[];
+  lessons: Lesson[];
+}
+
+const STATUS_ORDER: FuStatus[] = ['hurt', 'broken', 'notdone', 'early', 'doneUnverified', 'noeffect', 'helped', 'respected', 'resolved', 'skipped', 'missing'];
+
+const ACTION_KINDS: ItemKind[] = ['rollback', 'stoploss', 'pause', 'growBids', 'raiseBudget', 'handsOff', 'stIs', 'guardrail', 'saturation', 'other'];
+
+function clusterText(c: Cluster): string {
+  return Array.from(new Set(c.changes)).slice(0, 4).join('; ');
+}
+
+type Fit = 'match' | 'contrary' | 'unrelated';
+
+function leverNum(x: LeverVal | undefined): number | null {
+  return typeof x === 'number' && Number.isFinite(x) ? x : null;
+}
+
+/** Does a logged change do what the advice asked (match), the opposite (contrary), or something else (unrelated)? */
+function clusterFit(it: SnapItem, c: Cluster): Fit {
+  const L = c.levers;
+  const hasLever = Object.keys(L).length > 0;
+  const bTo = leverNum(L.budget?.to);
+  const bFrom = leverNum(L.budget?.from);
+  const tTo = leverNum(L.troas?.to);
+  const tFrom = leverNum(L.troas?.from);
+  switch (it.kind) {
+    case 'raiseBudget':
+      if (bTo !== null && bFrom !== null) return bTo > bFrom ? 'match' : 'contrary';
+      return 'unrelated';
+    case 'growBids':
+      if (tTo !== null && tFrom !== null) return tTo < tFrom ? 'match' : 'contrary';
+      if (L.bidstrat) return 'match';
+      return 'unrelated';
+    case 'pause':
+      return c.kinds.includes('status') || (bTo !== null && bTo <= 1) ? 'match' : 'unrelated';
+    case 'rollback': {
+      const w = it.want;
+      if (w && Object.keys(w).length) {
+        let hit = false;
+        if (L.budget && w.budget !== undefined) {
+          const wb = leverNum(w.budget as LeverVal);
+          if (bTo !== null && wb !== null && bFrom !== null && bTo < bFrom && bTo <= wb * 1.25) hit = true;
+        }
+        if (L.troas && w.troas !== undefined) {
+          const wt = leverNum(w.troas as LeverVal);
+          if (tTo !== null && wt !== null && Math.abs(tTo - wt) <= 0.03 * Math.max(wt, 0.01)) hit = true;
+        }
+        if (L.bidstrat && w.bidstrat !== undefined && String(L.bidstrat.to) === String(w.bidstrat)) hit = true;
+        if (L.aimax && w.aimax !== undefined && Boolean(L.aimax.to) === Boolean(w.aimax)) hit = true;
+        if (hit) return 'match';
+        return hasLever ? 'contrary' : 'unrelated';
+      }
+      return hasLever || c.kinds.includes('status') ? 'match' : 'unrelated';
+    }
+    case 'stoploss':
+      return hasLever || c.kinds.includes('status') ? 'match' : 'unrelated';
+    default:
+      return 'match';
+  }
+}
+
+function sliceDays(v: CampaignView, from: string, to: string): DayAgg[] {
+  return v.daily.filter((d) => d.date >= from && d.date <= to);
+}
+
+function emptyCounts(): Record<FuStatus, number> {
+  return { helped: 0, hurt: 0, noeffect: 0, early: 0, doneUnverified: 0, respected: 0, broken: 0, notdone: 0, resolved: 0, skipped: 0, missing: 0 };
+}
+
+function latestBase(j: Journal, A: Analysis): Snapshot | null {
+  let best: Snapshot | null = null;
+  for (const s of j.snapshots) if (s.dataEnd < A.maxDay && (!best || s.dataEnd > best.dataEnd)) best = s;
+  return best;
+}
+
+function followUp(A: Analysis, j: Journal): FollowUp | null {
+  const S = latestBase(j, A);
+  if (!S) return null;
+  const rng = mulberry32(11);
+  const newDays = daysBetween(S.dataEnd, A.maxDay);
+  const matureNew = Math.max(0, daysBetween(S.dataEnd, A.matureEnd));
+  const keysNow = new Set(A.findings.map(itemKey));
+  const caveats: string[] = [];
+  const usedClusters = new Set<string>();
+  const items: FollowItem[] = [];
+  const informational: SnapItem[] = [];
+
+  const marketAfter = A.patterns.market.filter((m) => m.day > S.dataEnd && m.wide);
+  for (const m of marketAfter) {
+    caveats.push(`Market-wide ${m.direction === 'down' ? 'drop' : 'jump'} from ${m.day} (${m.campaigns.length} of ${m.total} campaigns moved together) — results of changes made around this date are confounded.`);
+  }
+  if (matureNew < 7) caveats.push(`Only ${matureNew} mature day(s) of data since the plan (${S.dataEnd}). Conversions arrive with a lag, so most results below are provisional.`);
+
+  for (const it of S.items) {
+    if (!ACTION_KINDS.includes(it.kind) || (it.kind === 'other' && (it.tier === 'info' || it.campaign === null)) || it.tier === 'info' || it.tier === 'reuse' || it.tier === 'avoid') {
+      informational.push(it);
+      continue;
+    }
+    const decision = j.decisions[decisionKey(S.id, it.key)] ?? null;
+    const v = it.campaign ? A.campaigns.find((c) => c.campaign === it.campaign) : undefined;
+    const sc = it.campaign ? S.campaigns[it.campaign] : undefined;
+    const base: FollowItem = { key: it.key, item: it, decision, status: 'missing', headline: '', detail: [], executed: [], conf: null, waitCost: null };
+    if (!v || !sc) {
+      base.status = 'missing';
+      base.headline = 'The campaign is not in the new export — nothing to compare.';
+      items.push(base);
+      continue;
+    }
+    const t = sc.target;
+    const post = v.clusters.filter((c) => c.start > S.dataEnd);
+    const rel = it.kind === 'handsOff' ? post.filter((c) => Object.keys(c.levers).length > 0 || c.kinds.includes('status')) : post.filter((c) => clusterFit(it, c) === 'match');
+    const contrary = it.kind === 'handsOff' ? [] : post.filter((c) => clusterFit(it, c) === 'contrary');
+    const stillThere = keysNow.has(it.key);
+
+    // ---- hands-off items: was the waiting respected? -------------------------------------------------------------
+    if (it.kind === 'handsOff') {
+      const until = sc.decisionDate;
+      const broken = until ? rel.filter((c) => c.start <= until) : rel;
+      if (broken.length) {
+        broken.forEach((c) => usedClusters.add(c.campaign + c.start));
+        base.status = 'broken';
+        base.executed = broken.map((c) => ({ start: c.start, text: clusterText(c), predates: c.start <= S.createdAt }));
+        base.headline = `Hands-off broken on ${broken[0].start}: ${clusterText(broken[0])}.`;
+        base.detail.push('A new change restarts the learning period, so the result of the earlier change cannot be read cleanly. Treat the next read as a fresh test and wait again.');
+      } else {
+        base.status = 'respected';
+        base.headline = until && until <= A.matureEnd ? `Respected. The decision date ${until} has passed — see the current plan for the verdict.` : `Respected so far${until ? ` (decision date ${until})` : ''}.`;
+      }
+      if (decision?.status === 'skip') base.detail.push('You marked this item as skipped.');
+      items.push(base);
+      continue;
+    }
+
+    // ---- executed? (marked + ledger evidence) ---------------------------------------------------------------------
+    const marked = decision?.status === 'done';
+    if (decision?.status === 'skip') {
+      base.status = 'skipped';
+      base.headline = 'You skipped this item.';
+      if (decision.note) base.detail.push(`Your note: ${decision.note}`);
+    }
+    const executed = decision?.status === 'skip' ? [] : rel;
+    base.executed = executed.map((c) => ({ start: c.start, text: clusterText(c), predates: c.start <= S.createdAt }));
+    executed.forEach((c) => usedClusters.add(c.campaign + c.start));
+
+    if (executed.length) {
+      const last = executed[executed.length - 1];
+      const tr = v.transitions.filter((x) => x.clusterStart > S.dataEnd && x.clusters.some((c) => executed.some((e) => e.start === c.start))).pop();
+      const afterFrom = addDays(last.end, 1);
+      const after = sliceDays(v, afterFrom, A.matureEnd);
+      const st = after.length ? computeStats(after, rng, false) : null;
+      const eo = st ? expectedOrders(st.cost, v.aov, t) : null;
+      const where = `${executed.map((e) => e.start.slice(5)).join(', ')}`;
+      if (it.kind === 'pause') {
+        const spent = sliceDays(v, afterFrom, A.maxDay);
+        const cpdBase = sc.n > 0 ? sc.cost / sc.n : 0;
+        const cpdNow = spent.length ? sumOf(spent.map((d) => d.cost)) / spent.length : 0;
+        if (spent.length >= 2 && cpdBase > 0 && cpdNow < 0.1 * cpdBase) {
+          const days = spent.length;
+          const exBase = sc.cost - t * sc.value;
+          const saved = (exBase / Math.max(1, sc.n)) * days;
+          base.status = exBase > 0 ? 'helped' : 'noeffect';
+          base.headline = `Paused (${where}). Spend dropped from ${fmtInt(cpdBase)} to ${fmtInt(cpdNow)} CZK a day.`;
+          base.detail.push(`Estimate: at its previous level the campaign would have run about ${fmtInt(saved)} CZK ${saved >= 0 ? 'above' : 'below'} the target over these ${days} day(s). Based on the level before the plan — not a measurement.`);
+        } else {
+          base.status = 'doneUnverified';
+          base.headline = `A status/budget change was logged (${where}), but the campaign still spends ${fmtInt(cpdNow)} CZK a day (before: ${fmtInt(cpdBase)}).`;
+        }
+      } else if (tr) {
+        const map: Record<Verdict, FuStatus> = { positive: 'helped', revert: 'hurt', neutral: 'noeffect', hold: 'early' };
+        base.status = map[tr.verdict];
+        base.headline = `Done ${where}: ${tr.verdict === 'positive' ? 'it helped' : tr.verdict === 'revert' ? 'it hurt' : tr.verdict === 'neutral' ? 'no clear effect' : 'too early to tell'}. ${tr.reason}`;
+        base.conf = tr.confidence;
+        if (tr.confidence === null || tr.confidence === 'low') base.detail.push('Indicative only (short period or wide interval) — confirm on the next refresh before relying on it.');
+        base.detail.push(`Marginal ROAS of the change: ${tr.mroas === null ? 'n/a' : tr.mroas.toFixed(2)} (break-even ${(1 / t).toFixed(2)}).`);
+      } else if (st && st.n >= 3) {
+        base.status = 'early';
+        base.headline = `Done ${where}. ${st.n} mature day(s) since: PNO ${fmtPno(st.pno)}${fmtPnoRange(st)}, ROAS ${fmtRoas(st.roas)} (before: PNO ${fmtPno(sc.pno)}, ROAS ${fmtRoas(sc.roas)}).`;
+        base.detail.push(eo !== null && eo < MIN_EXPECTED_ORDERS ? `Only about ${eo.toFixed(1)} of ${MIN_EXPECTED_ORDERS} orders needed for a reliable read — do not judge yet.` : 'Not enough mature days for the engine to call it yet.');
+      } else {
+        base.status = 'early';
+        base.headline = `Done ${where}. Not enough mature days since the change to read the result.`;
+      }
+      if (v.decisionDate && v.freshClusters.length && base.status === 'early') base.detail.push(`The plan now says: hands off until ${v.decisionDate}.`);
+      if (executed.some((e) => e.start <= S.createdAt)) base.detail.push('Change dated on or before the day the plan was saved — it may predate the plan.');
+      if (executed.length < post.length && post.length > executed.length) {
+        const other = post.filter((c) => !executed.includes(c));
+        if (other.length) base.detail.push(`Other changes on this campaign since the plan: ${other.map((c) => c.start.slice(5) + ' ' + clusterText(c)).join(' | ')}. The result mixes their effects.`);
+      }
+      if (!decision) base.detail.push('Detected from the change history — you had not marked it.');
+      items.push(base);
+      continue;
+    }
+
+    // ---- not executed ---------------------------------------------------------------------------------------------
+    if (marked) {
+      base.status = 'doneUnverified';
+      base.headline = 'Marked as done, but the change history shows no matching change on this campaign.';
+      if (contrary.length) base.detail.push(`Changes in a different direction than advised were logged: ${contrary.map((c) => c.start.slice(5) + ' ' + clusterText(c)).join(' | ')}.`);
+      base.detail.push('Either the change history export ends before the change, or it was made in a different way (for example in another account level). Re-export the change history to confirm.');
+      items.push(base);
+      continue;
+    }
+    const mature = sliceDays(v, addDays(S.dataEnd, 1), A.matureEnd);
+    const exSince = mature.length >= 3 ? sumOf(mature.map((d) => d.cost)) - t * sumOf(mature.map((d) => d.value)) : null;
+    if (decision?.status !== 'skip') {
+      if (contrary.length) {
+        base.status = 'notdone';
+        base.headline = `Not done as advised — instead: ${contrary.map((c) => c.start.slice(5) + ' ' + clusterText(c)).join(' | ')}.`;
+        base.headline += stillThere ? ' The problem is still in the current plan.' : '';
+        contrary.forEach((c) => usedClusters.add(c.campaign + c.start));
+        base.executed = contrary.map((c) => ({ start: c.start, text: clusterText(c), predates: c.start <= S.createdAt }));
+      } else if (!stillThere && v.win.pno <= v.target) {
+        base.status = 'resolved';
+        base.headline = `Not acted on, and no longer in the plan: PNO is now ${fmtPno(v.win.pno)} (target ${fmtPno(v.target)}).`;
+      } else {
+        base.status = 'notdone';
+        base.headline = decision?.status === 'later' ? 'Postponed.' : 'Not acted on.';
+        base.headline += stillThere ? ' The problem is still in the current plan.' : ` It dropped out of the plan, but PNO is ${fmtPno(v.win.pno)}.`;
+      }
+    }
+    if (exSince !== null && (it.kind === 'rollback' || it.kind === 'stoploss' || it.kind === 'pause' || it.kind === 'saturation')) {
+      base.waitCost = exSince;
+      base.detail.push(exSince > 0
+        ? `Since the plan the campaign spent ${fmtInt(sumOf(mature.map((d) => d.cost)))} CZK over ${mature.length} mature day(s) — ${fmtInt(exSince)} CZK more than the target allows.`
+        : `Since the plan the campaign was within the target (${fmtInt(-exSince)} CZK of headroom over ${mature.length} mature day(s)) — waiting did not cost anything so far.`);
+    }
+    if (mature.length >= 3) {
+      const ss = computeStats(mature, rng, false);
+      base.detail.push(`PNO before the plan ${fmtPno(sc.pno)}, since then ${fmtPno(ss.pno)} (${ss.n} mature day(s)).`);
+    }
+    if (decision?.status === 'skip' && decision.note) base.detail.push(`Your note: ${decision.note}`);
+    items.push(base);
+  }
+
+  // ---- changes that were not part of the plan ----------------------------------------------------------------------
+  const unplanned: FollowUp['unplanned'] = [];
+  for (const v of A.campaigns) {
+    for (const c of v.clusters) {
+      if (c.start > S.dataEnd && !usedClusters.has(c.campaign + c.start)) unplanned.push({ campaign: c.campaign, start: c.start, text: clusterText(c) });
+    }
+  }
+  unplanned.sort((a, b) => (a.start < b.start ? -1 : 1));
+
+  const counts = emptyCounts();
+  items.forEach((i) => counts[i.status]++);
+  const waitCostTotal = sumOf(items.map((i) => (i.waitCost !== null && i.waitCost > 0 ? i.waitCost : 0)));
+
+  const lessons: Lesson[] = [];
+  for (const i of items) {
+    if (!i.executed.length || (i.status !== 'helped' && i.status !== 'hurt') || i.conf === null || i.conf === 'low') continue;
+    const cn = i.item.campaign ? shortName(i.item.campaign) : 'Account';
+    lessons.push({
+      key: `${i.item.campaign ?? 'account'}|${i.status === 'helped' ? 'reuse' : 'avoid'}|fu-${i.item.kind}-${i.executed[0].start}`,
+      kind: i.status === 'helped' ? 'reuse' : 'avoid',
+      campaign: i.item.campaign,
+      text: cutStr(`${cn}: ${i.executed.map((e) => e.text).join(' | ')} (${i.executed[0].start}) — ${i.status === 'helped' ? 'worked' : "didn't work, don't repeat"}. ${i.headline}`, 400),
+      since: A.maxDay,
+      source: 'followup'
+    });
+  }
+
+  return {
+    base: S,
+    newDays,
+    matureNew,
+    tooEarly: matureNew < 3,
+    items: items.sort((a, b) => STATUS_ORDER.indexOf(a.status) - STATUS_ORDER.indexOf(b.status)),
+    informational,
+    counts,
+    waitCostTotal,
+    account: { pnoThen: S.account.pno, pnoNow: A.account.pno, roasThen: S.account.roas, roasNow: A.account.roas },
+    unplanned,
+    caveats,
+    lessons
+  };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// "revised because…" notes for the current plan
+// ---------------------------------------------------------------------------------------------------------------
+
+function followNotes(A: Analysis, fu: FollowUp | null): Map<string, string> {
+  const out = new Map<string, string>();
+  if (!fu) return out;
+  const S = fu.base;
+  const byKey = new Map(S.items.map((i) => [i.key, i] as const));
+  const fuByKey = new Map(fu.items.map((i) => [i.key, i] as const));
+  for (const f of A.findings) {
+    const key = itemKey(f);
+    const prev = byKey.get(key);
+    const parts: string[] = [];
+    if (prev) {
+      const r = fuByKey.get(key);
+      const tierTxt = prev.tier !== f.tier ? ` (was "${prev.tier}", now "${f.tier}")` : '';
+      parts.push(`Carried over from the plan of ${S.dataEnd}${tierTxt}.`);
+      if (r && r.status === 'notdone') parts.push('It was not acted on in the meantime.');
+      if (r && r.status === 'skipped') parts.push('You skipped it last time.');
+      if (r && r.status === 'broken') parts.push('The hands-off period was interrupted by a new change.');
+    } else if (f.tier !== 'info') {
+      parts.push(`New since the plan of ${S.dataEnd}.`);
+    }
+    if (f.campaign) {
+      const post = A.campaigns.find((c) => c.campaign === f.campaign)?.clusters.filter((c) => c.start > S.dataEnd) ?? [];
+      if (post.length) {
+        const txt = post.map((c) => `${c.start.slice(5)} ${clusterText(c)}`).join(' | ');
+        parts.push(`${prev ? 'Revised because' : 'Context:'} the campaign was changed after the last plan — ${txt}.`);
+      }
+      const prevOther = S.items.filter((i) => i.campaign === f.campaign && i.key !== key && ACTION_KINDS.includes(i.kind) && i.kind !== 'handsOff');
+      if (!prev && prevOther.length && post.length) parts.push(`Last plan said: "${prevOther[0].title.replace(/^[^:]+: /, '')}".`);
+    }
+    if (parts.length) out.set(f.id, parts.join(' '));
+  }
+  return out;
 }
 // ============================================================================
 // UI
@@ -4221,8 +5008,9 @@ const STATUS_COLOR: Record<StatusKey, string> = {
   stoploss: COLORS.coral
 };
 
-function FindingCard({ f }: { f: Finding }) {
+function FindingCard({ f, note, decision, onDecide }: { f: Finding; note?: string | null; decision?: Decision | null; onDecide?: (d: { status: DecisionStatus; note?: string } | null) => void }) {
   const meta = TIER_META[f.tier];
+  const decidable = !!onDecide && (f.tier === 'now' || f.tier === 'week' || f.tier === 'wait') && ACTION_KINDS.includes(classifyKind(f));
   const segChip = f.segment && f.segment !== 'NONE' ? <Chip color={SEG_COLOR[f.segment]}>{f.segment}</Chip> : null;
   return (
     <div style={{ ...panel, borderLeft: `3px solid ${meta.color}`, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.65 }}>
@@ -4236,6 +5024,9 @@ function FindingCard({ f }: { f: Finding }) {
         <div style={{ marginBottom: 10 }}>
           <Chip color={STATUS_COLOR[f.status.key]}>{f.status.label}</Chip>
         </div>
+      )}
+      {note && (
+        <div aria-label="Follow-up note" style={{ marginBottom: 10, padding: '6px 10px', borderLeft: `2px solid ${COLORS.blue}`, color: COLORS.blue, fontSize: 12 }}>{note}</div>
       )}
       <div style={{ marginBottom: 10 }}>{f.plain}</div>
       {f.numbers.length > 0 && (
@@ -4253,11 +5044,12 @@ function FindingCard({ f }: { f: Finding }) {
           {f.rule}
         </div>
       )}
+      {decidable && <DecisionBar decision={decision ?? null} onSet={onDecide!} />}
     </div>
   );
 }
 
-function ActionPlan({ A, target }: { A: Analysis; target: number }) {
+function ActionPlan({ A, target, ctx }: { A: Analysis; target: number; ctx: JournalCtx }) {
   const [tierFilter, setTierFilter] = useState<Tier | 'all'>('all');
   const [segFilter, setSegFilter] = useState<SegKey | 'all'>('all');
   const shown = useMemo(() => (segFilter === 'all' ? A.findings : A.findings.filter((f) => f.segment === segFilter)), [A.findings, segFilter]);
@@ -4300,6 +5092,19 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
         </div>
       </div>
 
+      {ctx.fu ? (
+        <div style={{ ...panel, marginBottom: 20, borderColor: COLORS.blueDim, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+          <span style={{ ...labelStyle, color: COLORS.blue, marginRight: 10 }}>Follow-up</span>
+          Compared with the plan of {ctx.fu.base.dataEnd}: {STATUS_ORDER.filter((k) => ctx.fu!.counts[k] > 0).map((k) => `${FU_LABEL[k].toLowerCase()} ${ctx.fu!.counts[k]}`).join(' · ') || 'no actionable items then'}.
+          {' '}Items below carry a note when they are new, carried over or revised.
+          <button type="button" style={{ ...secondaryButton, marginLeft: 12, padding: '4px 10px' }} onClick={ctx.openFollow}>Open follow-up</button>
+        </div>
+      ) : (
+        <div style={{ marginBottom: 16, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted }}>
+          Tip: mark each action as "I did it" / "Skip" / "Later" — the plan is then saved to the journal, and the next export is judged against it.
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
         <button type="button" onClick={() => setTierFilter('all')} style={{ ...secondaryButton, color: tierFilter === 'all' ? COLORS.amber : COLORS.textSecondary, borderColor: tierFilter === 'all' ? COLORS.amberDim : COLORS.border }}>
           All ({shown.length})
@@ -4332,7 +5137,7 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
             <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted, marginLeft: 12 }}>{TIER_META[tr].sub}</span>
           </div>
           <div style={{ display: 'grid', gap: 12 }}>
-            {shown.filter((f) => f.tier === tr).map((f) => <FindingCard key={f.id} f={f} />)}
+            {shown.filter((f) => f.tier === tr).map((f) => <FindingCard key={f.id} f={f} note={ctx.notes.get(f.id) ?? null} decision={ctx.decisionFor(f)} onDecide={(d) => ctx.decide(f, d)} />)}
           </div>
         </section>
       ))}
@@ -5061,7 +5866,7 @@ function LedgerView({ A }: { A: Analysis }) {
 // Page
 // ----------------------------------------------------------------------------
 
-type TabKey = 'plan' | 'score' | 'regimes' | 'drivers' | 'patterns' | 'ledger';
+type TabKey = 'plan' | 'followup' | 'score' | 'regimes' | 'drivers' | 'patterns' | 'ledger';
 
 function suggestedRange(): string {
   const to = new Date();
@@ -5180,6 +5985,114 @@ export default function HistoryAuditorPage() {
     }
   }, [perf, actions, camps, ledger, params]);
 
+  // ---- journal (saved plans, decisions, follow-up) -------------------------------------------------------------
+  const [journals, setJournals] = useState<Journal[]>([]);
+  const [jPick, setJPick] = useState<number | null>(null);
+  const [storageOk, setStorageOk] = useState(true);
+  const [jNotice, setJNotice] = useState<string | null>(null);
+  const jLoaded = useRef(false);
+  useEffect(() => {
+    setJournals(loadJournals());
+    jLoaded.current = true;
+  }, []);
+  const commitJournals = useCallback((list: Journal[]) => {
+    setJournals(list);
+    setStorageOk(storeJournals(list));
+  }, []);
+
+  const A = result.A;
+  const target = params.target;
+  const jIdx = useMemo(() => {
+    if (jPick !== null && jPick < journals.length) return jPick;
+    return A ? matchJournal(journals, A) : -1;
+  }, [jPick, journals, A]);
+  const J = jIdx >= 0 ? journals[jIdx] : null;
+  const fu = useMemo(() => (A && J ? followUp(A, J) : null), [A, J]);
+  const notes = useMemo(() => (A ? followNotes(A, fu) : new Map<string, string>()), [A, fu]);
+  const savedNow = !!(A && J && J.snapshots.some((s) => s.id === A.maxDay));
+
+  const withJournal = useCallback((fn: (j: Journal) => Journal) => {
+    if (!A) return;
+    let list = journals.slice();
+    let i = jIdx;
+    if (i < 0) {
+      list = list.concat([emptyJournal(`Journal · ${A.campaigns.length} campaigns · ${localDay()}`, A)]);
+      i = list.length - 1;
+    }
+    list[i] = fn(list[i]);
+    commitJournals(list);
+    setJPick(i);
+  }, [A, journals, jIdx, commitJournals]);
+
+  const saveCurrent = useCallback(() => {
+    if (!A) return;
+    withJournal((j) => saveSnapshotInto(j, A, localDay(), followUp(A, j)));
+    setJNotice(null);
+  }, [A, withJournal]);
+
+  const decide = useCallback((f: Finding, d: { status: DecisionStatus; note?: string } | null) => {
+    if (!A) return;
+    withJournal((j0) => {
+      const j = j0.snapshots.some((s) => s.id === A.maxDay) ? j0 : saveSnapshotInto(j0, A, localDay(), followUp(A, j0));
+      return setDecision(j, A.maxDay, itemKey(f), d ? { status: d.status, date: localDay(), note: d.note } : null);
+    });
+  }, [A, withJournal]);
+
+  const decideBase = useCallback((snapId: string, key: string, d: { status: DecisionStatus; note?: string } | null) => {
+    if (!J || !A) return;
+    withJournal((j) => setDecision(j, snapId, key, d ? { status: d.status, date: localDay(), note: d.note } : null));
+  }, [J, A, withJournal]);
+
+  const renameJournal = useCallback((label: string) => {
+    if (jIdx < 0) return;
+    const list = journals.slice();
+    list[jIdx] = { ...list[jIdx], label };
+    commitJournals(list);
+  }, [journals, jIdx, commitJournals]);
+
+  const forgetJournal = useCallback(() => {
+    if (jIdx < 0) return;
+    commitJournals(journals.filter((_, i) => i !== jIdx));
+    setJPick(null);
+    setJNotice('Journal removed from this browser. A downloaded copy is not affected.');
+  }, [journals, jIdx, commitJournals]);
+
+  const importJournal = useCallback(async (file: File) => {
+    try {
+      const raw: unknown = JSON.parse(await file.text());
+      const j = normalizeJournal(raw);
+      if (typeof j === 'string') {
+        setJNotice(`${file.name}: ${j}`);
+        return;
+      }
+      let list = journals.slice();
+      const same = list.findIndex((x) => x.label === j.label || jaccard(x.campaignNames, j.campaignNames) >= JOURNAL_MATCH_MIN);
+      let at: number;
+      if (same >= 0) {
+        list[same] = mergeJournals(list[same], j);
+        at = same;
+        setJNotice(`Merged ${file.name} into "${list[same].label}" (${j.snapshots.length} plan(s), ${j.lessons.length} lesson(s)).`);
+      } else {
+        list = list.concat([j]);
+        at = list.length - 1;
+        setJNotice(`Imported "${j.label}" (${j.snapshots.length} plan(s), ${j.lessons.length} lesson(s)).`);
+      }
+      commitJournals(list);
+      setJPick(at);
+    } catch (e) {
+      setJNotice(`${file.name}: could not be read (${e instanceof Error ? e.message : 'unknown error'}).`);
+    }
+  }, [journals, commitJournals]);
+
+  const jctx: JournalCtx = {
+    notes,
+    decisionFor: (f) => (J && A ? J.decisions[decisionKey(A.maxDay, itemKey(f))] ?? null : null),
+    decide,
+    fu,
+    hasJournal: !!J,
+    openFollow: () => setTab('followup')
+  };
+
   const infoFor = (k: FileKind): LoadedInfo | null => {
     const nm = names[k] ?? k;
     if (k === 'perf') return perf ? toInfo(nm, perf, new Set(perf.rows.map((r) => r.campaign)).size) : null;
@@ -5193,11 +6106,9 @@ export default function HistoryAuditorPage() {
     return i === null || i.rows === 0;
   });
   const anyLoaded = perf || actions || camps || ledger;
-  const A = result.A;
-  const target = params.target;
-
   const tabs: { key: TabKey; label: string }[] = [
     { key: 'plan', label: 'Action plan' },
+    { key: 'followup', label: 'Follow-up' },
     { key: 'score', label: 'Scorecard' },
     { key: 'regimes', label: 'Periods & change impact' },
     { key: 'drivers', label: 'Drivers (why)' },
@@ -5270,6 +6181,21 @@ export default function HistoryAuditorPage() {
             PNO = cost ÷ conversion value. Both PNO and ROAS are shown everywhere.
           </div>
         </div>
+
+        <JournalBar
+          journals={journals}
+          idx={jIdx}
+          A={A}
+          overlap={A && J ? jaccard(J.campaignNames, A.campaigns.map((c) => c.campaign)) : null}
+          storageOk={storageOk}
+          saved={savedNow}
+          notice={jNotice}
+          onPick={(i) => setJPick(i)}
+          onSave={saveCurrent}
+          onRename={renameJournal}
+          onImport={(f) => void importJournal(f)}
+          onForget={forgetJournal}
+        />
 
         <SegmentPanel cfg={seg} setCfg={setSeg} items={segItems} assigns={segAssigns} globalTarget={params.target} />
 
@@ -5369,7 +6295,8 @@ export default function HistoryAuditorPage() {
               </div>
             </div>
 
-            {tab === 'plan' && <ActionPlan A={A} target={target} />}
+            {tab === 'plan' && <ActionPlan A={A} target={target} ctx={jctx} />}
+            {tab === 'followup' && <FollowUpView A={A} J={J} fu={fu} saved={savedNow} onSave={saveCurrent} onDecideBase={decideBase} />}
             {tab === 'score' && <Scorecard A={A} target={target} />}
             {tab === 'regimes' && <RegimesView A={A} />}
             {tab === 'drivers' && <DriversView A={A} />}
@@ -5414,3 +6341,357 @@ const inputStyle: CSSProperties = {
   border: `1px solid ${COLORS.border}`,
   borderRadius: 3
 };
+
+// ============================================================================
+// UI · journal (saved plans), decisions, follow-up
+// ============================================================================
+
+const JOURNALS_KEY = 'ecombar.history-auditor.journals.v1';
+
+function localDay(): string {
+  const d = new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+
+function loadJournals(): Journal[] {
+  try {
+    const raw = window.localStorage.getItem(JOURNALS_KEY);
+    if (!raw) return [];
+    const arr: unknown = JSON.parse(raw);
+    if (!Array.isArray(arr)) return [];
+    const out: Journal[] = [];
+    for (const x of arr) {
+      const j = normalizeJournal(x);
+      if (typeof j !== 'string') out.push(j);
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function storeJournals(list: Journal[]): boolean {
+  try {
+    window.localStorage.setItem(JOURNALS_KEY, JSON.stringify(list));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function journalFileName(j: Journal): string {
+  const slug = j.label.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 40) || 'journal';
+  return `history-auditor-journal-${slug}.json`;
+}
+
+interface JournalCtx {
+  notes: Map<string, string>;
+  decisionFor: (f: Finding) => Decision | null;
+  decide: (f: Finding, d: { status: DecisionStatus; note?: string } | null) => void;
+  fu: FollowUp | null;
+  hasJournal: boolean;
+  openFollow: () => void;
+}
+
+const FU_LABEL: Record<FuStatus, string> = {
+  helped: 'Helped', hurt: 'Hurt', noeffect: 'No clear effect', early: 'Too early to judge', doneUnverified: 'Done — not verified',
+  respected: 'Hands-off kept', broken: 'Hands-off broken', notdone: 'Not done', resolved: 'Resolved on its own', skipped: 'Skipped', missing: 'Not comparable'
+};
+
+function fuColor(s: FuStatus): string {
+  switch (s) {
+    case 'helped': case 'respected': case 'resolved': return COLORS.green;
+    case 'hurt': case 'broken': case 'notdone': return COLORS.coral;
+    case 'early': case 'doneUnverified': return COLORS.amber;
+    default: return COLORS.textSecondary;
+  }
+}
+
+function DecisionBar({ decision, onSet }: { decision: Decision | null; onSet: (d: { status: DecisionStatus; note?: string } | null) => void }) {
+  const [note, setNote] = useState(decision?.note ?? '');
+  useEffect(() => setNote(decision?.note ?? ''), [decision?.note, decision?.status]);
+  const opts: { k: DecisionStatus; label: string }[] = [
+    { k: 'done', label: 'I did it' },
+    { k: 'skip', label: 'Skip' },
+    { k: 'later', label: 'Later' }
+  ];
+  return (
+    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 10, fontSize: 12 }}>
+      <span style={labelStyle}>Your call</span>
+      {opts.map((o) => {
+        const on = decision?.status === o.k;
+        return (
+          <button
+            key={o.k}
+            type="button"
+            aria-label={`Decision ${o.k}`}
+            aria-pressed={on}
+            onClick={() => onSet(on ? null : { status: o.k, note: note || undefined })}
+            style={{ ...secondaryButton, padding: '4px 10px', color: on ? COLORS.amber : COLORS.textSecondary, borderColor: on ? COLORS.amberDim : COLORS.border }}
+          >
+            {o.label}
+          </button>
+        );
+      })}
+      {decision && (
+        <>
+          <input
+            value={note}
+            placeholder="note (optional)"
+            aria-label="Decision note"
+            onChange={(e) => setNote(e.target.value)}
+            onBlur={() => { if ((decision.note ?? '') !== note) onSet({ status: decision.status, note: note || undefined }); }}
+            style={{ ...inputStyle, width: 220, padding: '4px 8px', fontSize: 12 }}
+          />
+          <span style={{ color: COLORS.textMuted }}>marked {decision.date}</span>
+        </>
+      )}
+    </div>
+  );
+}
+
+function JournalBar({ journals, idx, A, overlap, storageOk, saved, notice, onPick, onSave, onRename, onImport, onForget }: {
+  journals: Journal[];
+  idx: number;
+  A: Analysis | null;
+  overlap: number | null;
+  storageOk: boolean;
+  saved: boolean;
+  notice: string | null;
+  onPick: (i: number) => void;
+  onSave: () => void;
+  onRename: (s: string) => void;
+  onImport: (f: File) => void;
+  onForget: () => void;
+}) {
+  const J = idx >= 0 ? journals[idx] : null;
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [confirmForget, setConfirmForget] = useState(false);
+  const last = J && J.snapshots.length ? J.snapshots[J.snapshots.length - 1] : null;
+  return (
+    <div style={{ ...panel, marginBottom: 16, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap' }}>
+        <span style={labelStyle}>Journal</span>
+        {journals.length > 1 && (
+          <select aria-label="Choose journal" value={idx} onChange={(e) => onPick(Number(e.target.value))} style={{ ...inputStyle, width: 'auto' }}>
+            {A && <option value={-1}>— none —</option>}
+            {journals.map((j, i) => <option key={i} value={i}>{j.label}</option>)}
+          </select>
+        )}
+        {J ? (
+          <input aria-label="Journal name" value={J.label} onChange={(e) => onRename(e.target.value)} style={{ ...inputStyle, width: 240 }} />
+        ) : (
+          <span>{journals.length ? 'No journal matches the loaded campaigns.' : 'No journal yet.'}</span>
+        )}
+        {J && <span>{J.snapshots.length} saved plan(s){last ? `, latest on data to ${last.dataEnd}` : ''} · {J.lessons.length} lesson(s)</span>}
+        <span style={{ marginLeft: 'auto', display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+          {A && <button type="button" style={{ ...secondaryButton, color: COLORS.amber, borderColor: COLORS.amberDim }} onClick={onSave}>{saved ? 'Replace saved plan (same data)' : 'Save this plan to the journal'}</button>}
+          {J && <button type="button" style={secondaryButton} onClick={() => downloadText(journalFileName(J), JSON.stringify(J, null, 1), 'application/json')}>Download journal (JSON)</button>}
+          <button type="button" style={secondaryButton} onClick={() => fileRef.current?.click()}>Import journal</button>
+          {J && (confirmForget
+            ? <button type="button" style={{ ...secondaryButton, color: COLORS.coral, borderColor: COLORS.coralDim }} onClick={() => { setConfirmForget(false); onForget(); }}>Really forget this journal?</button>
+            : <button type="button" style={secondaryButton} onClick={() => setConfirmForget(true)}>Forget journal</button>)}
+        </span>
+        <input
+          ref={fileRef}
+          type="file"
+          accept=".json,application/json"
+          aria-label="Import journal file"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const f = e.target.files && e.target.files[0];
+            if (f) onImport(f);
+            e.target.value = '';
+          }}
+        />
+      </div>
+      <div style={{ marginTop: 6, color: COLORS.textMuted }}>
+        The journal remembers saved plans, what you did with them and the lessons learned, so the next export can be compared with them. It is kept in this browser
+        {storageOk ? '' : ' (browser storage is unavailable here — download the file after every session)'} and in the file you download; nothing is sent anywhere.
+      </div>
+      {overlap !== null && overlap < JOURNAL_MATCH_MIN && J && (
+        <div style={{ marginTop: 6, color: COLORS.amber }}>Only {Math.round(overlap * 100)}% of the campaign names match this journal — check that it belongs to the same account.</div>
+      )}
+      {notice && <div style={{ marginTop: 6, color: COLORS.amber }}>{notice}</div>}
+    </div>
+  );
+}
+
+function FollowItemCard({ r, snapId, onDecide }: { r: FollowItem; snapId: string; onDecide: (snapId: string, key: string, d: { status: DecisionStatus; note?: string } | null) => void }) {
+  const col = fuColor(r.status);
+  const cn = r.item.campaign ? shortName(r.item.campaign) : 'Account';
+  const what = r.item.title.replace(/^[^:]+: /, '');
+  return (
+    <div style={{ ...panel, borderLeft: `3px solid ${col}`, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.65 }}>
+      <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 6 }}>
+        <Chip color={col}>{FU_LABEL[r.status]}</Chip>
+        <span style={{ fontFamily: FONT_DISPLAY, fontSize: 17, color: COLORS.textPrimary }}>{cn}</span>
+        <span style={{ color: COLORS.textMuted, fontSize: 12 }}>plan said ({TIER_META[r.item.tier].label.toLowerCase()}): {what}</span>
+      </div>
+      <div style={{ color: COLORS.textPrimary, marginBottom: 6 }}>{r.headline}</div>
+      {r.detail.length > 0 && (
+        <ul style={{ margin: '0 0 6px 18px', padding: 0, color: COLORS.textMuted, fontSize: 12 }}>
+          {r.detail.map((d, i) => <li key={i}>{d}</li>)}
+        </ul>
+      )}
+      {r.executed.length > 0 && (
+        <div style={{ fontSize: 12, color: COLORS.textMuted }}>
+          Logged: {r.executed.map((e) => `${e.start} ${e.text}`).join(' | ')}
+        </div>
+      )}
+      <div style={{ fontSize: 12, color: COLORS.textMuted, marginTop: 4 }}>Plan advice was: {r.item.doThis}</div>
+      <DecisionBar decision={r.decision} onSet={(d) => onDecide(snapId, r.key, d)} />
+    </div>
+  );
+}
+
+function FollowUpView({ A, J, fu, saved, onSave, onDecideBase }: {
+  A: Analysis;
+  J: Journal | null;
+  fu: FollowUp | null;
+  saved: boolean;
+  onSave: () => void;
+  onDecideBase: (snapId: string, key: string, d: { status: DecisionStatus; note?: string } | null) => void;
+}) {
+  const box: CSSProperties = { ...panel, marginBottom: 20, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 };
+  if (!J || J.snapshots.length === 0 || !fu) {
+    const only = J && J.snapshots.length > 0;
+    return (
+      <div>
+        <div style={box}>
+          <div style={{ fontFamily: FONT_DISPLAY, fontSize: 20, color: COLORS.textPrimary, marginBottom: 8 }}>
+            {only ? `Plan saved (data to ${J!.snapshots[J!.snapshots.length - 1].dataEnd}) — nothing to compare yet` : 'Follow-up works from a saved plan'}
+          </div>
+          <ol style={{ margin: '0 0 0 18px', padding: 0 }}>
+            <li>Save this plan to the journal (button above). Mark what you did with each item in the Action plan: "I did it" / "Skip" / "Later".</li>
+            <li>Make the changes in Google Ads. Download the journal file if you want a copy outside this browser.</li>
+            <li>A week or two later: export the same four files again, drop them here (the journal is picked up automatically or imported from the file) and open this tab.</li>
+          </ol>
+          <div style={{ marginTop: 8 }}>
+            The tool then checks, per item, whether the change was made (from the change history), what it did, what not doing it cost, and carries the lessons forward.
+            Results that are not yet readable are labelled "too early" rather than judged.
+          </div>
+          {!saved && <div style={{ marginTop: 10 }}><button type="button" style={{ ...secondaryButton, color: COLORS.amber, borderColor: COLORS.amberDim }} onClick={onSave}>Save this plan to the journal</button></div>}
+        </div>
+        {J && J.lessons.length > 0 && <LessonsList J={J} A={A} />}
+      </div>
+    );
+  }
+  const S = fu.base;
+  const order: FuStatus[] = STATUS_ORDER;
+  const chips = order.filter((s) => fu.counts[s] > 0);
+  const aNow = fu.account;
+  return (
+    <div>
+      <div style={box}>
+        <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 6 }}>Follow-up on the plan of {S.dataEnd}</div>
+        <div>
+          Plan saved {S.createdAt} on data up to {S.dataEnd}. The new data runs to {A.maxDay}: {fu.newDays} new day(s), {fu.matureNew} of them mature (conversions final enough to read).
+        </div>
+        <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', alignItems: 'baseline', marginTop: 10 }}>
+          <div>
+            <div style={labelStyle}>Account PNO / ROAS then</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22 }}>{fmtPno(aNow.pnoThen, 1)} / {fmtRoas(aNow.roasThen)}</div>
+          </div>
+          <div>
+            <div style={labelStyle}>now (last {A.params.windowDays} mature days)</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: aNow.pnoThen !== null && aNow.pnoNow > aNow.pnoThen * 1.05 ? COLORS.coral : aNow.pnoThen !== null && aNow.pnoNow < aNow.pnoThen * 0.95 ? COLORS.green : COLORS.textPrimary }}>{fmtPno(aNow.pnoNow, 1)} / {fmtRoas(aNow.roasNow)}</div>
+          </div>
+          {fu.waitCostTotal > 0 && (
+            <div>
+              <div style={labelStyle}>Spent above target on items not acted on</div>
+              <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.coral }}>{fmtInt(fu.waitCostTotal)} CZK</div>
+            </div>
+          )}
+        </div>
+        <div style={{ fontSize: 12, color: COLORS.textMuted, marginTop: 6 }}>
+          The window moves with the data, so the two account figures cover different days — this is context, not the effect of your changes.
+        </div>
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+          {chips.map((s) => <Chip key={s} color={fuColor(s)}>{FU_LABEL[s]} · {fu.counts[s]}</Chip>)}
+        </div>
+      </div>
+
+      {fu.tooEarly && (
+        <div style={{ ...box, borderColor: COLORS.amberDim, color: COLORS.amber }}>
+          Fewer than 3 mature days since the plan. Treat every result below as provisional; come back when the conversions have settled.
+        </div>
+      )}
+      {fu.caveats.filter((c) => !c.startsWith('Only')).map((c, i) => (
+        <div key={i} style={{ ...box, borderColor: COLORS.amberDim, color: COLORS.amber }}>{c}</div>
+      ))}
+
+      <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 10 }}>Item by item</div>
+      <div style={{ display: 'grid', gap: 12, marginBottom: 28 }}>
+        {fu.items.length === 0 && <div style={box}>The saved plan had no actionable items.</div>}
+        {fu.items.map((r) => <FollowItemCard key={r.key} r={r} snapId={S.id} onDecide={onDecideBase} />)}
+      </div>
+
+      {fu.unplanned.length > 0 && (
+        <div style={box}>
+          <div style={{ ...labelStyle, marginBottom: 6 }}>Changes since the plan that were not part of it</div>
+          {fu.unplanned.slice(0, 30).map((u, i) => <div key={i}>· {u.start} · {shortName(u.campaign)} · {u.text}</div>)}
+          <div style={{ marginTop: 6, fontSize: 12, color: COLORS.textMuted }}>They overlap with the results above — the more changes on one campaign, the less any single one can be credited.</div>
+        </div>
+      )}
+
+      {fu.informational.length > 0 && (
+        <div style={box}>
+          <div style={{ ...labelStyle, marginBottom: 6 }}>Notes and lessons from that plan (no action to follow up)</div>
+          {fu.informational.slice(0, 40).map((it, i) => <div key={i}>· {TIER_META[it.tier].label} · {it.title}</div>)}
+        </div>
+      )}
+
+      {J && <LessonsList J={J} A={A} />}
+
+      <div style={box}>
+        <div style={{ ...labelStyle, marginBottom: 6 }}>Saved plans in this journal</div>
+        <table style={{ borderCollapse: 'collapse', width: '100%', fontSize: 12 }}>
+          <thead>
+            <tr>
+              <th style={{ ...th, textAlign: 'left' }}>Data to</th>
+              <th style={{ ...th, textAlign: 'left' }}>Saved</th>
+              <th style={th}>Items</th>
+              <th style={th}>PNO</th>
+              <th style={th}>ROAS</th>
+              <th style={th}>Decisions</th>
+            </tr>
+          </thead>
+          <tbody>
+            {J ? J.snapshots.slice().reverse().map((s) => (
+              <tr key={s.id}>
+                <td style={{ ...td, textAlign: 'left' }}>{s.dataEnd}</td>
+                <td style={{ ...td, textAlign: 'left' }}>{s.createdAt}</td>
+                <td style={td}>{s.items.length}</td>
+                <td style={td}>{fmtPno(s.account.pno, 1)}</td>
+                <td style={td}>{fmtRoas(s.account.roas)}</td>
+                <td style={td}>{Object.keys(J.decisions).filter((k) => k.startsWith(s.id + '::')).length}</td>
+              </tr>
+            )) : null}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function LessonsList({ J, A }: { J: Journal; A: Analysis }) {
+  if (!J.lessons.length) return null;
+  return (
+    <div style={{ ...panel, marginBottom: 20, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+      <div style={{ fontFamily: FONT_DISPLAY, fontSize: 20, color: COLORS.textPrimary, marginBottom: 8 }}>Lessons archive</div>
+      <div style={{ fontSize: 12, color: COLORS.textMuted, marginBottom: 8 }}>
+        Kept in the journal after the 90-day export window has moved on. Reuse = a change that worked, don't repeat = a change that did not.
+      </div>
+      <div style={{ display: 'grid', gap: 6 }}>
+        {J.lessons.map((l) => (
+          <div key={l.key} style={{ borderLeft: `3px solid ${l.kind === 'reuse' ? COLORS.green : COLORS.coral}`, paddingLeft: 10 }}>
+            <Chip color={l.kind === 'reuse' ? COLORS.green : COLORS.coral}>{l.kind === 'reuse' ? 'Reuse' : "Don't repeat"}</Chip>{' '}
+            <span style={{ color: COLORS.textMuted, fontSize: 12 }}>{l.since}{l.since < A.minDay ? ' · older than the loaded data' : ''}{l.source === 'followup' ? ' · from follow-up' : ''}</span>
+            <div>{l.text}</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
