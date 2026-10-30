@@ -26,6 +26,11 @@
  *     break-even 1 / target PNO, with confidence caps for short periods.
  *   - Findings are tiered: roll back / pause (now), scale (this week), hands off until
  *     a date (with stop-loss), reuse what worked, don't repeat, notes.
+ *   - Drivers tab: PNO = CPC / (CVR x AOV); value = eligible impressions x IS x CTR x CVR x AOV,
+ *     split with log-mean weights (accounting, not causality).
+ *   - Segment mode (optional): campaigns are assigned to ST / GN / CW by name rules + campaign
+ *     type; each segment has its own KPI (GN PNO/ROAS, CW PNO/ROAS/CPA + guardrails, ST impression
+ *     share with a PNO guardrail). Setup is kept in localStorage and can be exported as JSON.
  *   - Target: PNO <= 30 % (ROAS >= 3.33, target ROAS 333 %) by default; PNO and ROAS
  *     are always shown together.
  * ----------------------------------------------------------------------------
@@ -1629,6 +1634,493 @@ function computeDrivers(daysA: DayAgg[], daysB: DayAgg[], haveActions: boolean):
   return { valid: true, reason: null, basis, layer, before: a, after: b, dValue: b.value - a.value, factors, pnoParts, lnPno, diagnosis, thin, why };
 }
 // ============================================================================
+// ENGINE · PART F — segments (ST strategic · GN generic · CW brand)
+//
+// A campaign is assigned to a segment by (1) a manual override, else (2) the first rule whose name condition
+// (and optional campaign-type condition) matches, else (3) the default segment. Each segment only accepts
+// certain campaign types; a name match on a type the segment does not accept falls back (default: GN) and is
+// flagged. Each segment has its own KPI, which is translated into the PNO target the rest of the engine uses:
+//   GN  PNO or ROAS target                       → PNO = 1 / ROAS
+//   CW  PNO, ROAS or CPA primary (+ guardrails)  → PNO = CPA ÷ order value
+//   ST  impression-share goal; PNO is a guardrail (stop-loss), not a goal
+// ============================================================================
+
+type SegKey = 'ST' | 'GN' | 'CW' | 'NONE';
+type SegReal = 'ST' | 'GN' | 'CW';
+type CampType = 'search' | 'shopping' | 'pmax' | 'other';
+type MatchOp = 'contains' | 'startsWith' | 'endsWith' | 'regex';
+
+interface SegRule {
+  id: string;
+  segment: SegReal;
+  op: MatchOp;
+  value: string;
+  types: CampType[] | null; // null = any type
+}
+
+interface SegmentConfig {
+  enabled: boolean;
+  rules: SegRule[];
+  defaultSegment: SegKey;
+  mismatch: 'GN' | 'NONE'; // where a name match on a disallowed type goes
+  allowed: Record<SegReal, CampType[]>;
+  kpi: {
+    GN: { metric: 'PNO' | 'ROAS'; value: number | null }; // null = global target
+    CW: { metric: 'PNO' | 'ROAS' | 'CPA'; value: number | null; pnoMax: number | null; cpaMax: number | null };
+    ST: { isTarget: number; pnoMax: number | null }; // null pnoMax = 1.5 × global target
+  };
+  overrides: Record<string, SegKey>;
+}
+
+interface SegAssign {
+  segment: SegKey;
+  source: 'override' | 'rule' | 'default' | 'mismatch' | 'type';
+  ruleId: string | null;
+  type: CampType;
+  note: string | null;
+}
+
+const SEG_LABEL: Record<SegKey, string> = { ST: 'Strategic (ST)', GN: 'Generic (GN)', CW: 'Brand (CW)', NONE: 'Unassigned' };
+const SEG_KEYS: SegReal[] = ['ST', 'GN', 'CW'];
+const CAMP_TYPES: CampType[] = ['search', 'shopping', 'pmax', 'other'];
+const TYPE_LABEL: Record<CampType, string> = { search: 'Search', shopping: 'Shopping', pmax: 'Performance Max', other: 'Other' };
+const ST_PNO_GUARD_FACTOR = 1.5;
+
+function campTypeOf(raw: string | null): CampType {
+  const s = (raw ?? '').toLowerCase();
+  if (/performance\s*max|pmax/.test(s)) return 'pmax';
+  if (/shopping/.test(s)) return 'shopping';
+  if (/search/.test(s)) return 'search';
+  return 'other';
+}
+
+function defaultSegmentConfig(): SegmentConfig {
+  return {
+    enabled: false,
+    rules: [
+      { id: 'r1', segment: 'CW', op: 'regex', value: '\\b(brand\\w*|brandov\\w*|cw)\\b', types: null },
+      { id: 'r2', segment: 'ST', op: 'regex', value: '\\b(st|strategic\\w*|strategick\\w*)\\b', types: null },
+      { id: 'r3', segment: 'GN', op: 'regex', value: '\\b(gn|generic\\w*|generick\\w*)\\b', types: null }
+    ],
+    defaultSegment: 'GN',
+    mismatch: 'GN',
+    allowed: { ST: ['search'], GN: ['search', 'shopping', 'pmax'], CW: ['search', 'shopping'] },
+    kpi: {
+      GN: { metric: 'PNO', value: null },
+      CW: { metric: 'PNO', value: null, pnoMax: null, cpaMax: null },
+      ST: { isTarget: 0.7, pnoMax: null }
+    },
+    overrides: {}
+  };
+}
+
+function numOrNull(x: unknown): number | null {
+  return typeof x === 'number' && Number.isFinite(x) ? x : null;
+}
+
+/** Validates an imported / stored config and fills gaps from the defaults. Never throws. */
+function normalizeSegmentConfig(raw: unknown): SegmentConfig {
+  const d = defaultSegmentConfig();
+  if (!raw || typeof raw !== 'object') return d;
+  const r = raw as Record<string, unknown>;
+  const isSeg = (x: unknown): x is SegKey => x === 'ST' || x === 'GN' || x === 'CW' || x === 'NONE';
+  const isReal = (x: unknown): x is SegReal => x === 'ST' || x === 'GN' || x === 'CW';
+  const isType = (x: unknown): x is CampType => x === 'search' || x === 'shopping' || x === 'pmax' || x === 'other';
+  const isOp = (x: unknown): x is MatchOp => x === 'contains' || x === 'startsWith' || x === 'endsWith' || x === 'regex';
+  const out: SegmentConfig = { ...d, enabled: r.enabled === true };
+  if (Array.isArray(r.rules)) {
+    const rules: SegRule[] = [];
+    r.rules.forEach((x, i) => {
+      if (!x || typeof x !== 'object') return;
+      const o = x as Record<string, unknown>;
+      if (!isReal(o.segment) || !isOp(o.op) || typeof o.value !== 'string') return;
+      const types = Array.isArray(o.types) ? o.types.filter(isType) : null;
+      rules.push({ id: typeof o.id === 'string' && o.id ? o.id : 'r' + (i + 1), segment: o.segment, op: o.op, value: o.value, types: types && types.length && types.length < CAMP_TYPES.length ? types : null });
+    });
+    out.rules = rules;
+  }
+  if (isSeg(r.defaultSegment)) out.defaultSegment = r.defaultSegment;
+  if (r.mismatch === 'GN' || r.mismatch === 'NONE') out.mismatch = r.mismatch;
+  if (r.allowed && typeof r.allowed === 'object') {
+    const a = r.allowed as Record<string, unknown>;
+    SEG_KEYS.forEach((k) => {
+      if (Array.isArray(a[k])) out.allowed[k] = (a[k] as unknown[]).filter(isType);
+    });
+  }
+  if (r.kpi && typeof r.kpi === 'object') {
+    const k = r.kpi as Record<string, Record<string, unknown> | undefined>;
+    if (k.GN) {
+      if (k.GN.metric === 'PNO' || k.GN.metric === 'ROAS') out.kpi.GN.metric = k.GN.metric;
+      out.kpi.GN.value = numOrNull(k.GN.value);
+    }
+    if (k.CW) {
+      if (k.CW.metric === 'PNO' || k.CW.metric === 'ROAS' || k.CW.metric === 'CPA') out.kpi.CW.metric = k.CW.metric;
+      out.kpi.CW.value = numOrNull(k.CW.value);
+      out.kpi.CW.pnoMax = numOrNull(k.CW.pnoMax);
+      out.kpi.CW.cpaMax = numOrNull(k.CW.cpaMax);
+    }
+    if (k.ST) {
+      const is = numOrNull(k.ST.isTarget);
+      if (is !== null && is > 0 && is <= 1) out.kpi.ST.isTarget = is;
+      out.kpi.ST.pnoMax = numOrNull(k.ST.pnoMax);
+    }
+  }
+  if (r.overrides && typeof r.overrides === 'object') {
+    Object.entries(r.overrides as Record<string, unknown>).forEach(([c, s]) => {
+      if (isSeg(s)) out.overrides[c] = s;
+    });
+  }
+  return out;
+}
+
+function ruleRegex(rule: SegRule): RegExp | null {
+  if (rule.op !== 'regex') return null;
+  try {
+    return new RegExp(rule.value, 'i');
+  } catch {
+    return null;
+  }
+}
+
+/** null = fine, otherwise a message. */
+function ruleProblem(rule: SegRule): string | null {
+  if (!rule.value.trim()) return 'Empty text — the rule never matches.';
+  if (rule.op === 'regex') {
+    try {
+      new RegExp(rule.value, 'i');
+    } catch (e) {
+      return 'Invalid regular expression.';
+    }
+  }
+  return null;
+}
+
+function ruleMatches(rule: SegRule, name: string, type: CampType): boolean {
+  if (rule.types !== null && !rule.types.includes(type)) return false;
+  const v = rule.value.trim();
+  if (!v) return false;
+  const n = name.toLowerCase();
+  const q = v.toLowerCase();
+  if (rule.op === 'contains') return n.includes(q);
+  if (rule.op === 'startsWith') return n.startsWith(q);
+  if (rule.op === 'endsWith') return n.endsWith(q);
+  const re = ruleRegex(rule);
+  return re !== null && re.test(name);
+}
+
+function assignSegments(items: { campaign: string; type: string | null }[], cfg: SegmentConfig): Map<string, SegAssign> {
+  const out = new Map<string, SegAssign>();
+  const allows = (seg: SegKey, ct: CampType): boolean => seg === 'NONE' || cfg.allowed[seg].includes(ct);
+  for (const it of items) {
+    const ct = campTypeOf(it.type);
+    const ov = cfg.overrides[it.campaign];
+    if (ov !== undefined) {
+      out.set(it.campaign, { segment: ov, source: 'override', ruleId: null, type: ct, note: allows(ov, ct) ? null : `Manual choice: ${SEG_LABEL[ov]} normally does not include ${TYPE_LABEL[ct]} campaigns.` });
+      continue;
+    }
+    const rule = cfg.rules.find((r) => ruleMatches(r, it.campaign, ct));
+    if (rule) {
+      if (allows(rule.segment, ct)) {
+        out.set(it.campaign, { segment: rule.segment, source: 'rule', ruleId: rule.id, type: ct, note: null });
+      } else {
+        const fb: SegKey = allows(cfg.mismatch, ct) ? cfg.mismatch : 'NONE';
+        out.set(it.campaign, { segment: fb, source: 'mismatch', ruleId: rule.id, type: ct, note: `Name matches ${rule.segment}, but ${TYPE_LABEL[ct]} is not allowed for ${rule.segment} → ${SEG_LABEL[fb]}.` });
+      }
+      continue;
+    }
+    if (allows(cfg.defaultSegment, ct)) out.set(it.campaign, { segment: cfg.defaultSegment, source: 'default', ruleId: null, type: ct, note: null });
+    else out.set(it.campaign, { segment: 'NONE', source: 'type', ruleId: null, type: ct, note: `No rule matched and ${TYPE_LABEL[ct]} is not allowed for the default segment ${SEG_LABEL[cfg.defaultSegment]}.` });
+  }
+  return out;
+}
+
+interface SegTarget {
+  pno: number; // PNO the engine judges this campaign against
+  text: string; // human description of the KPI
+  note: string | null;
+}
+
+/** Translates the segment's KPI into the PNO target used by the engine. */
+function segmentTarget(seg: SegKey, cfg: SegmentConfig | null, globalPno: number, aov: number | null): SegTarget {
+  const g: SegTarget = { pno: globalPno, text: `PNO ≤ ${Math.round(globalPno * 1000) / 10}%`, note: null };
+  if (!cfg || !cfg.enabled || seg === 'NONE') return g;
+  const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
+  if (seg === 'GN' || seg === 'CW') {
+    const k = seg === 'GN' ? cfg.kpi.GN : cfg.kpi.CW;
+    if (k.metric === 'ROAS') {
+      if (k.value !== null && k.value > 0) return { pno: 1 / k.value, text: `ROAS ≥ ${k.value.toFixed(2)}, i.e. PNO ≤ ${pct(1 / k.value)}`, note: null };
+      return g;
+    }
+    if (k.metric === 'CPA') {
+      if (k.value !== null && k.value > 0) {
+        if (aov !== null && aov > 0) return { pno: Math.min(1, k.value / aov), text: `CPA ≤ ${fmtInt(k.value)}, i.e. about PNO ${pct(Math.min(1, k.value / aov))} at this campaign's order value ${fmtInt(aov)}`, note: null };
+        return { ...g, note: 'CPA target could not be converted (no order value yet) — the global PNO target is used.' };
+      }
+      return { ...g, note: 'CPA target is empty — the global PNO target is used.' };
+    }
+    if (k.value !== null && k.value > 0) return { pno: k.value, text: `PNO ≤ ${pct(k.value)}`, note: null };
+    return g;
+  }
+  const st = cfg.kpi.ST;
+  const guard = st.pnoMax !== null && st.pnoMax > 0 ? st.pnoMax : Math.min(1, globalPno * ST_PNO_GUARD_FACTOR);
+  return { pno: guard, text: `Impression share ≥ ${Math.round(st.isTarget * 100)}% · guardrail PNO ≤ ${pct(guard)}`, note: null };
+}
+
+/** Plain, type-specific places to act. */
+function typeLevers(ct: CampType): { grow: string; trim: string; rank: string } {
+  if (ct === 'search') {
+    return {
+      grow: 'Search: raise the budget; loosen bids / target; add exact and phrase keywords for the missing queries.',
+      trim: 'Search: add negatives from the search-terms report, tighten match types, lower bids on weak keywords.',
+      rank: 'Search: improve ad relevance and landing page (Quality Score), raise bids / lower the target on the strong keywords.'
+    };
+  }
+  if (ct === 'shopping') {
+    return {
+      grow: 'Shopping: raise the budget or priority; raise bids on product groups that beat the target.',
+      trim: 'Shopping: lower bids / exclude weak product groups; check price, availability and titles in the feed.',
+      rank: 'Shopping: feed quality (titles, GTIN, price competitiveness); raise bids on the strong product groups.'
+    };
+  }
+  if (ct === 'pmax') {
+    return {
+      grow: 'Performance Max: raise the budget or lower the target ROAS in steps of ≤ 10 %; refresh assets; widen the feed scope.',
+      trim: 'Performance Max: raise the target ROAS in steps; exclude weak products via feed labels; review brand exclusions and the asset-group split.',
+      rank: 'Performance Max: rank-loss is not reported — check the target ROAS (too high throttles delivery), the feed and the assets.'
+    };
+  }
+  return { grow: 'Raise the budget or loosen the bidding target in small steps.', trim: 'Tighten targeting or lower bids in small steps.', rank: 'Review bids, relevance and landing pages.' };
+}
+
+// ----------------------------------------------------------------------------
+// Roll-ups per segment (scorecard)
+// ----------------------------------------------------------------------------
+
+interface SegByType {
+  type: CampType;
+  n: number;
+  cost: number;
+  value: number;
+  pno: number;
+  isW: number | null;
+}
+
+interface SegmentRollup {
+  key: SegKey;
+  label: string;
+  n: number;
+  campaigns: string[];
+  cost: number;
+  value: number;
+  pno: number;
+  roas: number | null;
+  cpa: number | null;
+  isW: number | null;
+  kpiText: string;
+  actualText: string;
+  status: 'ok' | 'miss' | 'na';
+  guardText: string | null;
+  guardStatus: 'ok' | 'miss' | 'na' | null;
+  byType: SegByType[];
+  flagged: number;
+}
+
+function impWeighted(vs: CampaignView[], pick: (v: CampaignView) => number | null): number | null {
+  let w = 0;
+  let s = 0;
+  for (const v of vs) {
+    const x = pick(v);
+    if (x !== null && v.win.impr > 0) {
+      w += v.win.impr;
+      s += x * v.win.impr;
+    }
+  }
+  return w > 0 ? s / w : null;
+}
+
+function buildSegmentRollups(views: CampaignView[], cfg: SegmentConfig, globalPno: number): SegmentRollup[] {
+  const out: SegmentRollup[] = [];
+  const pct = (x: number) => `${Math.round(x * 1000) / 10}%`;
+  (['ST', 'GN', 'CW', 'NONE'] as SegKey[]).forEach((key) => {
+    const vs = views.filter((v) => v.segment === key);
+    if (vs.length === 0) return;
+    const scored = vs.filter((v) => !v.valuePoor && v.win.n > 0);
+    const cost = sumOf(scored.map((v) => v.win.cost));
+    const value = sumOf(scored.map((v) => v.win.value));
+    const pno = value > 0 ? cost / value : Infinity;
+    const orders = sumOf(scored.map((v) => (v.cpa !== null && v.cpa > 0 ? v.win.cost / v.cpa : 0)));
+    const cpa = orders > 0 ? cost / orders : null;
+    const isW = impWeighted(vs, (v) => v.isW);
+    const tg = segmentTarget(key, cfg, globalPno, null);
+    const wTarget = cost > 0 ? sumOf(scored.map((v) => v.win.cost * v.target)) / cost : globalPno;
+    let kpiText = tg.text;
+    let actualText = `PNO ${fmtPno(pno, 1)} · ROAS ${fmtRoas(value > 0 ? value / cost : null)}`;
+    let status: SegmentRollup['status'] = 'na';
+    let guardText: string | null = null;
+    let guardStatus: SegmentRollup['guardStatus'] = null;
+    if (key === 'ST') {
+      const k = cfg.kpi.ST;
+      actualText = isW !== null ? `IS ${Math.round(isW * 100)}%` : 'IS n/a (no impression-share data)';
+      status = isW === null ? 'na' : isW >= k.isTarget ? 'ok' : 'miss';
+      kpiText = `Impression share ≥ ${Math.round(k.isTarget * 100)}%`;
+      guardText = `Guardrail PNO ≤ ${pct(wTarget)} · actual ${fmtPno(pno, 1)} (ROAS ${fmtRoas(value > 0 ? value / cost : null)})`;
+      guardStatus = value > 0 ? (pno <= wTarget ? 'ok' : 'miss') : 'na';
+    } else {
+      const metric = key === 'GN' ? cfg.kpi.GN.metric : key === 'CW' ? cfg.kpi.CW.metric : 'PNO';
+      const val = key === 'GN' ? cfg.kpi.GN.value : key === 'CW' ? cfg.kpi.CW.value : null;
+      if (metric === 'CPA' && val !== null && val > 0) {
+        kpiText = `CPA ≤ ${fmtInt(val)} per purchase`;
+        actualText = `CPA ${cpa !== null ? fmtInt(cpa) : 'n/a'} · PNO ${fmtPno(pno, 1)}`;
+        status = cpa === null ? 'na' : cpa <= val ? 'ok' : 'miss';
+      } else {
+        status = value > 0 ? (pno <= wTarget ? 'ok' : 'miss') : 'na';
+      }
+      if (key === 'CW') {
+        const g: string[] = [];
+        let gs: 'ok' | 'miss' | 'na' = 'ok';
+        if (cfg.kpi.CW.pnoMax !== null && metric !== 'PNO') {
+          g.push(`PNO ≤ ${pct(cfg.kpi.CW.pnoMax)} (actual ${fmtPno(pno, 1)})`);
+          if (pno > cfg.kpi.CW.pnoMax) gs = 'miss';
+        }
+        if (cfg.kpi.CW.cpaMax !== null && metric !== 'CPA') {
+          g.push(`CPA ≤ ${fmtInt(cfg.kpi.CW.cpaMax)} (actual ${cpa !== null ? fmtInt(cpa) : 'n/a'})`);
+          if (cpa !== null && cpa > cfg.kpi.CW.cpaMax) gs = 'miss';
+        }
+        if (g.length) {
+          guardText = 'Guardrail ' + g.join(' · ');
+          guardStatus = gs;
+        }
+      }
+    }
+    const byType: SegByType[] = [];
+    CAMP_TYPES.forEach((ct) => {
+      const tv = vs.filter((v) => v.cType === ct);
+      if (!tv.length) return;
+      const ts = tv.filter((v) => !v.valuePoor && v.win.n > 0);
+      const tc = sumOf(ts.map((v) => v.win.cost));
+      const tval = sumOf(ts.map((v) => v.win.value));
+      byType.push({ type: ct, n: tv.length, cost: tc, value: tval, pno: tval > 0 ? tc / tval : Infinity, isW: impWeighted(tv, (v) => v.isW) });
+    });
+    out.push({
+      key, label: SEG_LABEL[key], n: vs.length, campaigns: vs.map((v) => v.campaign), cost, value, pno, roas: cost > 0 ? value / cost : null, cpa, isW,
+      kpiText, actualText, status, guardText, guardStatus, byType, flagged: vs.filter((v) => v.segAssign !== null && v.segAssign.note !== null).length
+    });
+  });
+  return out;
+}
+
+// ----------------------------------------------------------------------------
+// Segment findings: ST impression-share goal, CW guardrails, mismatch notes
+// ----------------------------------------------------------------------------
+
+function buildSegmentFindings(views: CampaignView[], cfg: SegmentConfig, W: number, id: (p: string) => string): Finding[] {
+  const out: Finding[] = [];
+  const pc = (x: number) => Math.round(x * 100) + '%';
+  const round10 = (x: number) => Math.round(x / 10) * 10;
+  for (const v of views) {
+    const cn = shortName(v.campaign);
+    const lv = typeLevers(v.cType);
+    if (v.segment === 'ST' && v.win.n >= 7) {
+      const k = cfg.kpi.ST;
+      if (v.isW === null) {
+        if (v.cType === 'search') {
+          out.push({
+            id: id('info'), tier: 'info', campaign: v.campaign, title: `${cn}: no impression-share data`,
+            plain: 'This strategic campaign is judged on impression share, but the export has no Search impression share for it in the scorecard window.',
+            numbers: [], doThis: 'Re-export file 2 with the "Search impr. share" and "Search lost IS (rank / budget)" columns.', rule: '', confidence: null, impact: 0
+          });
+        }
+        continue;
+      }
+      const lb = v.lostBudgetW ?? 0;
+      const lr = v.lostRankW ?? 0;
+      const pnoOk = v.win.value > 0 && v.win.pno <= v.target;
+      const gap = k.isTarget - v.isW;
+      const nums = [
+        `Impression share ${pc(v.isW)} vs goal ${pc(k.isTarget)} · lost to budget ${pc(lb)} · lost to rank ${pc(lr)}`,
+        `PNO ${fmtPno(v.win.pno)} (ROAS ${fmtRoas(v.win.roas)}) vs guardrail ${fmtPno(v.target)} · last ${W} days: cost ${fmtInt(v.win.cost)}, value ${fmtInt(v.win.value)}`
+      ];
+      if (gap > 0.03 && lb >= lr && lb >= 0.03) {
+        const extra = (v.win.cost / v.win.n) * Math.min(gap, lb) / Math.max(v.isW, 0.05);
+        if (pnoOk) {
+          const next = v.budgetNow !== null ? round10(v.budgetNow + extra) : null;
+          out.push({
+            id: id('week'), tier: 'week', campaign: v.campaign,
+            title: `${cn}: impression share ${pc(v.isW)} vs goal ${pc(k.isTarget)} — budget is the limit`,
+            plain: `It loses ${pc(lb)} of impressions to budget and ${pc(lr)} to rank, and PNO ${fmtPno(v.win.pno)} is inside the guardrail ${fmtPno(v.target)}. More budget is the lever.`,
+            numbers: [...nums, `Rough size: about +${fmtInt(extra)} CZK/day (impression share is assumed linear in spend; the extra impressions are usually less efficient)`],
+            doThis: `Raise the daily budget${next !== null && v.budgetNow !== null ? ` from ${fmtInt(v.budgetNow)} to about ${fmtInt(next)}` : ''} in steps of ≤ 30 %. ${lv.grow}`,
+            rule: `Read after 7–14 days: keep the step while impression share moves toward ${pc(k.isTarget)} and PNO stays ≤ ${fmtPno(v.target)}; otherwise go back.`,
+            confidence: v.win.n >= 14 ? 'medium' : 'low', impact: extra * W
+          });
+        } else {
+          out.push({
+            id: id('week'), tier: 'week', campaign: v.campaign,
+            title: `${cn}: impression-share goal and PNO guardrail conflict`,
+            plain: `Impression share ${pc(v.isW)} is below the goal ${pc(k.isTarget)} because of budget (${pc(lb)} lost), but PNO ${fmtPno(v.win.pno)} is already above the guardrail ${fmtPno(v.target)}. More budget would buy more of the inefficient traffic.`,
+            numbers: nums,
+            doThis: `Do not add budget. Decide: relax the guardrail for this strategic campaign, or accept the lower impression share. ${lv.trim}`,
+            rule: 'Revisit when PNO is back inside the guardrail.', confidence: v.win.n >= 14 ? 'medium' : 'low', impact: Math.max(0, v.win.cost - v.target * v.win.value)
+          });
+        }
+      } else if (gap > 0.03 && lr >= 0.03) {
+        out.push({
+          id: id('week'), tier: 'week', campaign: v.campaign,
+          title: `${cn}: impression share ${pc(v.isW)} vs goal ${pc(k.isTarget)} — ad rank is the limit`,
+          plain: `It loses ${pc(lr)} of impressions to rank and only ${pc(lb)} to budget, so a bigger budget will not help.`,
+          numbers: nums,
+          doThis: pnoOk ? `${lv.rank} PNO is inside the guardrail, so there is room to be more aggressive in small steps.` : `${lv.rank} PNO is above the guardrail, so fix relevance and efficiency first — do not raise bids.`,
+          rule: `Read after 14 days; success = impression share ≥ ${pc(k.isTarget)} with PNO ≤ ${fmtPno(v.target)}.`,
+          confidence: 'medium', impact: Math.max(0, v.target * v.win.value - v.win.cost)
+        });
+      } else if (v.isW >= k.isTarget + 0.15 && !pnoOk && v.win.value > 0) {
+        out.push({
+          id: id('week'), tier: 'week', campaign: v.campaign,
+          title: `${cn}: impression share ${pc(v.isW)} is well above the goal, PNO is over the guardrail`,
+          plain: `You hold ${pc(v.isW)} of impressions against a goal of ${pc(k.isTarget)}, while PNO ${fmtPno(v.win.pno)} exceeds the guardrail ${fmtPno(v.target)}. Part of the reach is more expensive than the goal needs.`,
+          numbers: nums,
+          doThis: `Trim until impression share is near ${pc(k.isTarget)}. ${lv.trim}`,
+          rule: `Stop trimming when impression share reaches the goal or PNO is back at ${fmtPno(v.target)}.`,
+          confidence: 'medium', impact: Math.max(0, v.win.cost - v.target * v.win.value)
+        });
+      }
+    }
+    if (v.segment === 'CW' && !v.valuePoor && v.win.n >= 7 && v.win.value > 0) {
+      const k = cfg.kpi.CW;
+      const orders = v.cpa !== null && v.cpa > 0 ? v.win.cost / v.cpa : 0;
+      if (k.pnoMax !== null && k.metric !== 'PNO' && v.win.pno > k.pnoMax && !lacksEvidence(v.win.cost, v.aov, k.pnoMax)) {
+        out.push({
+          id: id('week'), tier: 'week', campaign: v.campaign,
+          title: `${cn}: brand guardrail broken — PNO ${fmtPno(v.win.pno)} > ${fmtPno(k.pnoMax)}`,
+          plain: `The primary KPI — ${v.targetText} — may be met, but PNO is above the guardrail ${fmtPno(k.pnoMax)} (ROAS ${fmtRoas(v.win.roas)}).`,
+          numbers: [`Last ${W} days: cost ${fmtInt(v.win.cost)} · value ${fmtInt(v.win.value)} · CPA ${v.cpa !== null ? fmtInt(v.cpa) : 'n/a'}`],
+          doThis: lv.trim, rule: `Re-check after 14 days; target PNO ≤ ${fmtPno(k.pnoMax)}.`, confidence: 'medium', impact: Math.max(0, v.win.cost - k.pnoMax * v.win.value)
+        });
+      }
+      if (k.cpaMax !== null && k.metric !== 'CPA' && v.cpa !== null && v.cpa > k.cpaMax && orders >= 6) {
+        out.push({
+          id: id('week'), tier: 'week', campaign: v.campaign,
+          title: `${cn}: brand guardrail broken — CPA ${fmtInt(v.cpa)} > ${fmtInt(k.cpaMax)}`,
+          plain: `The primary KPI — ${v.targetText} — may be met, but the cost per purchase is above the guardrail ${fmtInt(k.cpaMax)}.`,
+          numbers: [`Last ${W} days: ${orders.toFixed(0)} purchases · cost ${fmtInt(v.win.cost)}`],
+          doThis: lv.trim, rule: `Re-check after 14 days; target CPA ≤ ${fmtInt(k.cpaMax)}.`, confidence: 'medium', impact: Math.max(0, (v.cpa - k.cpaMax) * orders)
+        });
+      }
+    }
+  }
+  const flagged = views.filter((v) => v.segAssign !== null && v.segAssign.note !== null && v.segAssign.source !== 'override');
+  if (flagged.length) {
+    out.push({
+      id: id('info'), tier: 'info', campaign: null,
+      title: `${flagged.length} campaign(s) do not fit their segment's allowed campaign types`,
+      plain: 'The name rule points to a segment that does not accept this campaign type, so the fallback segment is used. Rename the campaign, add a type condition to the rule, or set the segment manually.',
+      numbers: flagged.slice(0, 8).map((v) => `${shortName(v.campaign)} — ${(v.segAssign as SegAssign).note}`),
+      doThis: 'Check the assignment table in the Segments panel.', rule: '', confidence: null, impact: 0
+    });
+  }
+  return out;
+}
+// ============================================================================
 // ENGINE · PART D — scorecard, account view, findings (the action plan)
 // ============================================================================
 
@@ -1653,6 +2145,7 @@ interface Finding {
   confidence: Confidence | null;
   impact: number; // CZK, used for ranking inside a tier
   status?: FindingStatus; // live read of a pending change (hands-off items)
+  segment?: SegKey;
 }
 
 interface CampaignView {
@@ -1664,6 +2157,16 @@ interface CampaignView {
   budgetNow: number | null;
   valuePoor: boolean;
   drivers: Drivers | null; // last window vs the window before
+  target: number; // PNO this campaign is judged against (segment KPI translated to PNO)
+  targetText: string;
+  targetNote: string | null;
+  segment: SegKey;
+  segAssign: SegAssign | null;
+  cType: CampType;
+  isW: number | null; // impression share over the scorecard window (impression-weighted)
+  lostRankW: number | null;
+  lostBudgetW: number | null;
+  cpa: number | null; // cost per purchase (per conversion without file 4) over the window
   aov: number | null; // value per order over mature days (purchases if known)
   activeRecently: boolean;
   daily: DayAgg[];
@@ -1702,6 +2205,7 @@ interface Params {
   target: number;
   lag: number;
   windowDays: number;
+  seg?: SegmentConfig | null;
 }
 
 interface Inputs {
@@ -1729,6 +2233,8 @@ interface Analysis {
     exWorstPno: number | null;
   };
   weekly: WeeklyRow[];
+  segEnabled: boolean;
+  segments: SegmentRollup[];
   findings: Finding[];
   bundles: BundleDay[];
   dayChanges: DayChange[];
@@ -1765,7 +2271,7 @@ function lastEventDay(events: LedgerEvent[], campaign: string, kind: LeverKind):
 // ============================================================================
 
 function analyze(inputs: Inputs, params: Params): Analysis {
-  const t = params.target;
+  const segCfg = params.seg && params.seg.enabled ? params.seg : null;
   const warnings: string[] = [];
   const { perf } = inputs;
   const minDay = perf.reduce((m, r) => (r.date < m ? r.date : m), perf[0].date);
@@ -1781,6 +2287,9 @@ function analyze(inputs: Inputs, params: Params): Analysis {
   const dayChanges = buildDayChanges(events);
   const clustersBy = buildClusters(dayChanges);
   const dailyBy = buildDailyByCampaign(perf, inputs.actions, events, info);
+  const typeOf = new Map<string, string | null>();
+  perf.forEach((r) => { if (!typeOf.has(r.campaign) || typeOf.get(r.campaign) === null) typeOf.set(r.campaign, r.type ?? info.get(r.campaign)?.type ?? null); });
+  const assigns = segCfg ? assignSegments(Array.from(known).map((c) => ({ campaign: c, type: typeOf.get(c) ?? null })), segCfg) : null;
 
   // ---- coverage checks ------------------------------------------------------
   const ledgerMin = inputs.ledger.reduce<string | null>((m, e) => (m === null || e.day < m ? e.day : m), null);
@@ -1818,6 +2327,10 @@ function analyze(inputs: Inputs, params: Params): Analysis {
     const valuePoor = totalConv >= 50 && totalVal / totalConv < 50;
     const orders = inputs.actions ? sumOf(matureDays.map((d) => d.purch ?? 0)) : totalConv;
     const aov = orders > 0 && totalVal > 0 ? totalVal / orders : null;
+    const sa = assigns ? assigns.get(campaign) ?? null : null;
+    const seg: SegKey = sa ? sa.segment : 'NONE';
+    const tg = segmentTarget(seg, segCfg, params.target, aov);
+    const t = tg.pno;
     const regimes = buildRegimes(campaign, daily, clusters, dayChanges, events, matureEnd, seed);
     const transitions = buildTransitions(regimes, clusters, events, valuePoor, t, seed * 3, aov);
     const haveActions = inputs.actions !== null;
@@ -1829,6 +2342,8 @@ function analyze(inputs: Inputs, params: Params): Analysis {
     const rng = mulberry32(seed + 5);
     const win = computeStats(winDays, rng);
     const all = computeStats(matureDays, rng);
+    const dsW = driverSide(winDays, haveActions);
+    const ordersW = dsW ? dsW.orders * dsW.n : 0;
     const lagDays = daily.filter((d) => d.date > matureEnd);
     const fresh = clusters.filter((c) => c.end >= addDays(maxDay, -13));
     const lastEnd = clusters.length ? clusters[clusters.length - 1].end : null;
@@ -1844,6 +2359,12 @@ function analyze(inputs: Inputs, params: Params): Analysis {
       troasNow: (lastLeverTo(events, campaign, 'troas') as number | null | undefined) ?? ci?.troas ?? null,
       budgetNow,
       valuePoor, aov, drivers: winDrivers,
+      target: t, targetText: tg.text, targetNote: tg.note, segment: seg, segAssign: sa,
+      cType: campTypeOf(typeOf.get(campaign) ?? null),
+      isW: dsW && dsW.is !== null ? dsW.is : win.searchIS,
+      lostRankW: dsW && dsW.is !== null ? dsW.lostRank : win.lostRank,
+      lostBudgetW: dsW && dsW.is !== null ? dsW.lostBudget : win.lostBudget,
+      cpa: ordersW > 0 ? win.cost / ordersW : null,
       activeRecently: daily.some((d) => d.date > addDays(maxDay, -3) && d.cost > 0),
       daily, clusters, regimes, transitions, win, all,
       latest: { n: lagDays.length, cost: sumOf(lagDays.map((d) => d.cost)), value: sumOf(lagDays.map((d) => d.value)) },
@@ -1868,7 +2389,7 @@ function analyze(inputs: Inputs, params: Params): Analysis {
     cost: aCost, value: aValue,
     pno: aValue > 0 ? aCost / aValue : Infinity,
     roas: aCost > 0 ? aValue / aCost : null,
-    excess: aCost - t * aValue,
+    excess: sumOf(scored.map((v) => v.excess)),
     worst: worst && worst.excess > 0 ? { campaign: worst.campaign, pno: worst.win.pno, roas: worst.win.roas } : null,
     exWorstPno: worst && exCost !== null && exVal !== null && exVal > 0 ? exCost / exVal : null
   };
@@ -1908,10 +2429,12 @@ function analyze(inputs: Inputs, params: Params): Analysis {
   });
   bundles.sort((a, b) => (a.day < b.day ? 1 : -1));
 
-  const findings = buildFindings(views, events, dayChanges, bundles, params, maxDay, inputs.actions !== null);
+  const findings = buildFindings(views, events, dayChanges, bundles, params, maxDay, inputs.actions !== null, segCfg);
+  const segments = segCfg ? buildSegmentRollups(views, segCfg, params.target) : [];
 
   return {
     params, minDay, maxDay, matureEnd, windowStart, haveActions: inputs.actions !== null, campaigns: views, account, weekly,
+    segEnabled: segCfg !== null, segments,
     findings, bundles, dayChanges, warnings
   };
 }
@@ -1927,15 +2450,12 @@ function buildFindings(
   bundles: BundleDay[],
   params: Params,
   maxDay: string,
-  haveActions: boolean
+  haveActions: boolean,
+  segCfg: SegmentConfig | null
 ): Finding[] {
-  const t = params.target;
-  const be = 1 / t;
   const W = params.windowDays;
   const out: Finding[] = [];
   const usedTransitions = new Set<Transition>();
-  const stopA = t + 0.05;
-  const stopB = t + 0.15;
   let seq = 0;
   const id = (p: string) => `${p}-${++seq}`;
   const restoredBudget = new Map<string, number>();
@@ -1944,6 +2464,10 @@ function buildFindings(
     `${label} ${r.start} → ${r.end} (${r.stats.n} days, budget ${r.stats.budget !== null ? fmtInt(r.stats.budget) : 'n/a'}): PNO ${fmtPno(r.stats.pno)}${fmtPnoRange(r.stats)} · ROAS ${fmtRoas(r.stats.roas)}`;
 
   for (const v of views) {
+    const t = v.target;
+    const be = 1 / t;
+    const stopA = t + 0.05;
+    const stopB = t + 0.15;
     const cn = shortName(v.campaign);
     const evaluable = v.regimes.filter((r) => r.evaluable);
 
@@ -2028,7 +2552,7 @@ function buildFindings(
     }
 
     // ---------- WEEK: rank-limited winner → scale via bids/targets -----------------
-    if (!v.valuePoor && v.win.n >= 14 && v.win.pno <= 0.85 * t && (v.win.lostRank ?? 0) >= 0.2 && (v.win.util === null || v.win.util < 0.85) && v.win.value > 0) {
+    if (v.segment !== 'ST' && !v.valuePoor && v.win.n >= 14 && v.win.pno <= 0.85 * t && (v.win.lostRank ?? 0) >= 0.2 && (v.win.util === null || v.win.util < 0.85) && v.win.value > 0) {
       const surplus = t * v.win.value - v.win.cost;
       const hasTroas = v.troasNow !== null || /roas/i.test(v.bidType ?? '');
       const manual = /manual|cpc \(enhanced\)/i.test(v.bidType ?? '');
@@ -2057,7 +2581,7 @@ function buildFindings(
       const lastEval = evaluable.length ? evaluable[evaluable.length - 1] : null;
       const rankLimited = (v.win.lostRank ?? 0) >= 0.2 && (v.win.util === null || v.win.util < 0.85);
       const budgetBound = (v.win.lostBudget ?? 0) >= 0.1 || (v.win.util !== null && v.win.util >= 0.95);
-      if (!v.valuePoor && !rankLimited && budgetBound && v.win.n >= 14 && v.win.pno <= 0.85 * t && v.win.value > 0 && (!lastEval || lastEval.stats.pno <= t) && v.budgetNow !== null) {
+      if (v.segment !== 'ST' && !v.valuePoor && !rankLimited && budgetBound && v.win.n >= 14 && v.win.pno <= 0.85 * t && v.win.value > 0 && (!lastEval || lastEval.stats.pno <= t) && v.budgetNow !== null) {
         const surplus = t * v.win.value - v.win.cost;
         const next = Math.round((v.budgetNow * 1.2) / 10) * 10;
         const waitTxt = v.decisionDate ? ` Start after ${v.decisionDate} — recent changes are still being read.` : '';
@@ -2203,6 +2727,7 @@ function buildFindings(
   // ---------- REUSE: positive transitions -------------------------------------------------
   const reuse: Finding[] = [];
   for (const v of views) {
+    const t = v.target;
     const cn = shortName(v.campaign);
     v.transitions.filter((tr) => tr.verdict === 'positive' && tr.confidence !== null).forEach((tr) => {
       if (tr.changes.every((c) => /^Budget/.test(c)) && tr.dCost <= 0) return;
@@ -2231,6 +2756,7 @@ function buildFindings(
   // ---------- AVOID: lessons from reverted/failed changes -----------------------------------
   const avoid: { f: Finding; key: string; rank: number }[] = [];
   for (const v of views) {
+    const t = v.target;
     const cn = shortName(v.campaign);
     v.transitions.filter((tr) => tr.verdict === 'revert' && (tr.confidence === 'high' || tr.confidence === 'medium') && !usedTransitions.has(tr)).forEach((tr) => {
       const costOver = tr.valuePoor
@@ -2283,7 +2809,7 @@ function buildFindings(
   if (brandViews.length >= 2) {
     const lo = brandViews.reduce((m, v) => (v.win.pno < m.win.pno ? v : m), brandViews[0]);
     const hi = brandViews.reduce((m, v) => (v.win.pno > m.win.pno ? v : m), brandViews[0]);
-    if (hi.win.pno > 2.5 * lo.win.pno && hi.win.pno > t) {
+    if (hi.win.pno > 2.5 * lo.win.pno && hi.win.pno > hi.target) {
       out.push({
         id: id('info'), tier: 'info', campaign: null,
         title: `Brand overlap check: ${shortName(hi.campaign)} vs ${shortName(lo.campaign)}`,
@@ -2293,6 +2819,9 @@ function buildFindings(
     }
   }
 
+  if (segCfg) out.push(...buildSegmentFindings(views, segCfg, W, id));
+  const segOf = new Map(views.map((v) => [v.campaign, v.segment] as [string, SegKey]));
+  out.forEach((f) => { if (f.campaign) f.segment = segOf.get(f.campaign); });
   out.sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) || b.impact - a.impact);
   return out;
 }
@@ -2302,8 +2831,8 @@ function buildFindings(
 // ============================================================================
 
 function findingsToCsv(findings: Finding[]): string {
-  const header = ['Tier', 'Campaign', 'Title', 'Status', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
-  const rows = findings.map((f) => [f.tier, f.campaign ?? '', f.title, f.status ? f.status.label : '', f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
+  const header = ['Tier', 'Segment', 'Campaign', 'Title', 'Status', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
+  const rows = findings.map((f) => [f.tier, f.segment && f.segment !== 'NONE' ? f.segment : '', f.campaign ?? '', f.title, f.status ? f.status.label : '', f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
   return [header, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
 }
 // ============================================================================
@@ -2536,7 +3065,8 @@ const TIER_META: Record<Tier, { label: string; sub: string; color: string; dim: 
 };
 
 function downloadText(filename: string, text: string, mime: string): void {
-  const blob = new Blob(['﻿' + text], { type: mime });
+  // BOM for CSV so Excel reads UTF-8; JSON must stay BOM-free for strict parsers.
+  const blob = new Blob([mime.includes('json') ? text : '\ufeff' + text], { type: mime });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -2639,6 +3169,356 @@ function FileCard({ spec, info, open, onToggle, range }: { spec: ExportSpec; inf
   );
 }
 
+
+// ----------------------------------------------------------------------------
+// Segment mode — configuration panel
+// ----------------------------------------------------------------------------
+
+const SEG_COLOR: Record<SegKey, string> = { ST: COLORS.blue, GN: COLORS.teal, CW: COLORS.amber, NONE: COLORS.textMuted };
+const SEG_STORAGE_KEY = 'ecombar.history-auditor.segments.v1';
+
+function NumField({ value, onChange, scale = 1, placeholder, width = 84, label }: { value: number | null; onChange: (v: number | null) => void; scale?: number; placeholder?: string; width?: number; label: string }) {
+  const show = (v: number | null) => (v === null ? '' : String(Math.round(v * scale * 100) / 100));
+  const [txt, setTxt] = useState(show(value));
+  useEffect(() => {
+    const parsed = txt.trim() === '' ? null : Number(txt.replace(',', '.'));
+    if ((parsed === null ? null : Math.round((parsed / scale) * 1e6) / 1e6) !== (value === null ? null : Math.round(value * 1e6) / 1e6)) setTxt(show(value));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [value]);
+  return (
+    <input
+      aria-label={label}
+      value={txt}
+      placeholder={placeholder}
+      inputMode="decimal"
+      style={{ ...inputStyle, width }}
+      onChange={(e) => {
+        setTxt(e.target.value);
+        const s = e.target.value.trim();
+        if (s === '') { onChange(null); return; }
+        const n = Number(s.replace(',', '.'));
+        if (Number.isFinite(n) && n > 0) onChange(n / scale);
+      }}
+    />
+  );
+}
+
+function SegmentPanel({ cfg, setCfg, items, assigns, globalTarget }: {
+  cfg: SegmentConfig;
+  setCfg: (c: SegmentConfig) => void;
+  items: { campaign: string; type: string | null }[];
+  assigns: Map<string, SegAssign>;
+  globalTarget: number;
+}) {
+  const [msg, setMsg] = useState<string | null>(null);
+  const importRef = useRef<HTMLInputElement>(null);
+  const sel: CSSProperties = { fontFamily: FONT_MONO, fontSize: 12, padding: '6px 8px', backgroundColor: COLORS.bgPanel, color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`, borderRadius: 3 };
+  const upd = (patch: Partial<SegmentConfig>) => setCfg({ ...cfg, ...patch });
+  const updRule = (i: number, patch: Partial<SegRule>) => upd({ rules: cfg.rules.map((r, k) => (k === i ? { ...r, ...patch } : r)) });
+  const moveRule = (i: number, d: number) => {
+    const j = i + d;
+    if (j < 0 || j >= cfg.rules.length) return;
+    const rules = cfg.rules.slice();
+    [rules[i], rules[j]] = [rules[j], rules[i]];
+    upd({ rules });
+  };
+  const toggleType = (list: CampType[] | null, ct: CampType): CampType[] | null => {
+    const cur = list ?? CAMP_TYPES.slice();
+    const next = cur.includes(ct) ? cur.filter((x) => x !== ct) : [...cur, ct];
+    return next.length === 0 || next.length === CAMP_TYPES.length ? null : next;
+  };
+  const pctStr = (x: number) => `${Math.round(x * 1000) / 10}%`;
+  const typeBtn = (on: boolean): CSSProperties => ({ ...secondaryButton, padding: '3px 7px', fontSize: 11, color: on ? COLORS.amber : COLORS.textMuted, borderColor: on ? COLORS.amberDim : COLORS.border });
+  const counts: Record<SegKey, number> = { ST: 0, GN: 0, CW: 0, NONE: 0 };
+  items.forEach((it) => { const a = assigns.get(it.campaign); if (a) counts[a.segment]++; });
+
+  return (
+    <div style={{ ...panel, marginBottom: 20, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.65 }}>
+      <label style={{ display: 'flex', gap: 10, alignItems: 'center', cursor: 'pointer' }}>
+        <input type="checkbox" aria-label="Evaluate by segments" checked={cfg.enabled} onChange={(e) => upd({ enabled: e.target.checked })} />
+        <span style={{ fontFamily: FONT_DISPLAY, fontSize: 18, color: COLORS.textPrimary }}>Segment mode</span>
+        <span>Judge Strategic (ST), Generic (GN) and Brand (CW) campaigns against their own KPI, by campaign name and type.</span>
+      </label>
+
+      {cfg.enabled && (
+        <div style={{ marginTop: 16, display: 'grid', gap: 22 }}>
+          <div>
+            <div style={{ ...labelStyle, marginBottom: 6 }}>1 · Rules — the first rule that matches the campaign name (and type) wins</div>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {cfg.rules.length === 0 && <div style={{ color: COLORS.textMuted }}>No rules — every campaign goes to the default segment.</div>}
+              {cfg.rules.map((r, i) => {
+                const prob = ruleProblem(r);
+                return (
+                  <div key={r.id} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                    <span style={{ color: COLORS.textMuted, width: 18 }}>{i + 1}.</span>
+                    <span>name</span>
+                    <select aria-label={`Rule ${i + 1} match`} value={r.op} onChange={(e) => updRule(i, { op: e.target.value as MatchOp })} style={sel}>
+                      <option value="contains">contains</option>
+                      <option value="startsWith">starts with</option>
+                      <option value="endsWith">ends with</option>
+                      <option value="regex">matches regex</option>
+                    </select>
+                    <input aria-label={`Rule ${i + 1} text`} value={r.value} onChange={(e) => updRule(i, { value: e.target.value })} style={{ ...inputStyle, width: 260 }} />
+                    <span>→</span>
+                    <select aria-label={`Rule ${i + 1} segment`} value={r.segment} onChange={(e) => updRule(i, { segment: e.target.value as SegReal })} style={{ ...sel, color: SEG_COLOR[r.segment] }}>
+                      {SEG_KEYS.map((k) => <option key={k} value={k}>{SEG_LABEL[k]}</option>)}
+                    </select>
+                    <span style={{ color: COLORS.textMuted }}>only for</span>
+                    {CAMP_TYPES.map((ct) => (
+                      <button key={ct} type="button" aria-label={`Rule ${i + 1} type ${TYPE_LABEL[ct]}`} onClick={() => updRule(i, { types: toggleType(r.types, ct) })} style={typeBtn(r.types === null || r.types.includes(ct))}>{TYPE_LABEL[ct]}</button>
+                    ))}
+                    <button type="button" aria-label={`Move rule ${i + 1} up`} onClick={() => moveRule(i, -1)} style={{ ...secondaryButton, padding: '3px 8px' }}>↑</button>
+                    <button type="button" aria-label={`Move rule ${i + 1} down`} onClick={() => moveRule(i, 1)} style={{ ...secondaryButton, padding: '3px 8px' }}>↓</button>
+                    <button type="button" aria-label={`Remove rule ${i + 1}`} onClick={() => upd({ rules: cfg.rules.filter((_, k) => k !== i) })} style={{ ...secondaryButton, padding: '3px 8px' }}>✕</button>
+                    {prob && <span style={{ color: COLORS.coral }}>{prob}</span>}
+                  </div>
+                );
+              })}
+            </div>
+            <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap', marginTop: 10 }}>
+              <button type="button" style={secondaryButton} onClick={() => upd({ rules: [...cfg.rules, { id: 'r' + Date.now().toString(36), segment: 'GN', op: 'contains', value: '', types: null }] })}>Add rule</button>
+              <label>No rule matches → <select aria-label="Default segment" value={cfg.defaultSegment} onChange={(e) => upd({ defaultSegment: e.target.value as SegKey })} style={sel}>
+                {(['GN', 'ST', 'CW', 'NONE'] as SegKey[]).map((k) => <option key={k} value={k}>{SEG_LABEL[k]}</option>)}
+              </select></label>
+              <label>Name fits a segment but the type is not allowed → <select aria-label="Mismatch policy" value={cfg.mismatch} onChange={(e) => upd({ mismatch: e.target.value as 'GN' | 'NONE' })} style={sel}>
+                <option value="GN">use Generic (GN), flag it</option>
+                <option value="NONE">leave unassigned, flag it</option>
+              </select></label>
+            </div>
+            <div style={{ color: COLORS.textMuted, marginTop: 6 }}>Matching ignores case. Regex example: <span style={{ color: COLORS.textSecondary }}>{'\\b(brand|cw)\\b'}</span> matches the words "brand" or "CW" anywhere in the name.</div>
+          </div>
+
+          <div>
+            <div style={{ ...labelStyle, marginBottom: 6 }}>2 · Campaign types each segment accepts</div>
+            <div style={{ display: 'grid', gap: 6 }}>
+              {SEG_KEYS.map((k) => (
+                <div key={k} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span style={{ width: 120, color: SEG_COLOR[k] }}>{SEG_LABEL[k]}</span>
+                  {CAMP_TYPES.map((ct) => {
+                    const on = cfg.allowed[k].includes(ct);
+                    return (
+                      <button key={ct} type="button" aria-label={`${k} accepts ${TYPE_LABEL[ct]}`} style={typeBtn(on)}
+                        onClick={() => upd({ allowed: { ...cfg.allowed, [k]: on ? cfg.allowed[k].filter((x) => x !== ct) : [...cfg.allowed[k], ct] } })}>
+                        {TYPE_LABEL[ct]}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <div style={{ ...labelStyle, marginBottom: 6 }}>3 · KPI per segment (empty = global target {pctStr(globalTarget)} / ROAS {(1 / globalTarget).toFixed(2)})</div>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 12 }}>
+              <div style={{ ...panel, padding: 12, borderColor: COLORS.border }}>
+                <div style={{ color: SEG_COLOR.GN, marginBottom: 6 }}>{SEG_LABEL.GN}</div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <select aria-label="GN KPI" value={cfg.kpi.GN.metric} onChange={(e) => upd({ kpi: { ...cfg.kpi, GN: { metric: e.target.value as 'PNO' | 'ROAS', value: null } } })} style={sel}>
+                    <option value="PNO">PNO ≤ (%)</option>
+                    <option value="ROAS">ROAS ≥</option>
+                  </select>
+                  <NumField label="GN KPI value" value={cfg.kpi.GN.value} scale={cfg.kpi.GN.metric === 'PNO' ? 100 : 1} placeholder="global" onChange={(v) => upd({ kpi: { ...cfg.kpi, GN: { ...cfg.kpi.GN, value: v } } })} />
+                </div>
+              </div>
+              <div style={{ ...panel, padding: 12, borderColor: COLORS.border }}>
+                <div style={{ color: SEG_COLOR.CW, marginBottom: 6 }}>{SEG_LABEL.CW}</div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+                  <span>Primary</span>
+                  <select aria-label="CW KPI" value={cfg.kpi.CW.metric} onChange={(e) => upd({ kpi: { ...cfg.kpi, CW: { ...cfg.kpi.CW, metric: e.target.value as 'PNO' | 'ROAS' | 'CPA', value: null } } })} style={sel}>
+                    <option value="PNO">PNO ≤ (%)</option>
+                    <option value="ROAS">ROAS ≥</option>
+                    <option value="CPA">CPA ≤ (cost per purchase)</option>
+                  </select>
+                  <NumField label="CW KPI value" value={cfg.kpi.CW.value} scale={cfg.kpi.CW.metric === 'PNO' ? 100 : 1} placeholder={cfg.kpi.CW.metric === 'CPA' ? 'required' : 'global'} onChange={(v) => upd({ kpi: { ...cfg.kpi, CW: { ...cfg.kpi.CW, value: v } } })} />
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span>Guardrails</span>
+                  {cfg.kpi.CW.metric !== 'PNO' && <><span>PNO ≤ %</span><NumField label="CW guardrail PNO" width={64} value={cfg.kpi.CW.pnoMax} scale={100} placeholder="off" onChange={(v) => upd({ kpi: { ...cfg.kpi, CW: { ...cfg.kpi.CW, pnoMax: v } } })} /></>}
+                  {cfg.kpi.CW.metric !== 'CPA' && <><span>CPA ≤</span><NumField label="CW guardrail CPA" width={64} value={cfg.kpi.CW.cpaMax} placeholder="off" onChange={(v) => upd({ kpi: { ...cfg.kpi, CW: { ...cfg.kpi.CW, cpaMax: v } } })} /></>}
+                </div>
+                <div style={{ color: COLORS.textMuted, marginTop: 6 }}>The primary KPI decides the verdicts; a guardrail only raises its own warning.{cfg.kpi.CW.metric === 'CPA' ? ' CPA is converted to a PNO target through each campaign\'s order value.' : ''}</div>
+              </div>
+              <div style={{ ...panel, padding: 12, borderColor: COLORS.border }}>
+                <div style={{ color: SEG_COLOR.ST, marginBottom: 6 }}>{SEG_LABEL.ST}</div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 6 }}>
+                  <span>Search impression share ≥ %</span>
+                  <NumField label="ST impression share goal" width={64} value={cfg.kpi.ST.isTarget} scale={100} onChange={(v) => upd({ kpi: { ...cfg.kpi, ST: { ...cfg.kpi.ST, isTarget: v !== null && v <= 1 ? v : cfg.kpi.ST.isTarget } } })} />
+                </div>
+                <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+                  <span>Guardrail PNO ≤ %</span>
+                  <NumField label="ST guardrail PNO" width={64} value={cfg.kpi.ST.pnoMax} scale={100} placeholder={`auto ${Math.round(Math.min(1, globalTarget * ST_PNO_GUARD_FACTOR) * 100)}`} onChange={(v) => upd({ kpi: { ...cfg.kpi, ST: { ...cfg.kpi.ST, pnoMax: v } } })} />
+                </div>
+                <div style={{ color: COLORS.textMuted, marginTop: 6 }}>Impression share is the goal; PNO is only a stop-loss. Auto = {ST_PNO_GUARD_FACTOR}× the global target.</div>
+              </div>
+            </div>
+          </div>
+
+          <div>
+            <div style={{ ...labelStyle, marginBottom: 6 }}>
+              4 · Assignment — ST {counts.ST} · GN {counts.GN} · CW {counts.CW} · unassigned {counts.NONE}
+            </div>
+            {items.length === 0 ? (
+              <div style={{ color: COLORS.textMuted }}>Load the performance file (file 2) to see which campaign lands in which segment.</div>
+            ) : (
+              <div style={{ overflowX: 'auto', maxHeight: 360, overflowY: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+                  <thead>
+                    <tr>
+                      <th style={{ ...th, textAlign: 'left' }}>Campaign</th>
+                      <th style={{ ...th, textAlign: 'left' }}>Type</th>
+                      <th style={{ ...th, textAlign: 'left' }}>Segment</th>
+                      <th style={{ ...th, textAlign: 'left' }}>Set manually</th>
+                      <th style={{ ...th, textAlign: 'left' }}>Why</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {items.map((it) => {
+                      const a = assigns.get(it.campaign);
+                      if (!a) return null;
+                      const why = a.source === 'override' ? 'manual' : a.source === 'rule' ? `rule ${cfg.rules.findIndex((r) => r.id === a.ruleId) + 1}` : a.source === 'default' ? 'default' : a.source === 'mismatch' ? 'type mismatch' : 'type not allowed';
+                      return (
+                        <tr key={it.campaign}>
+                          <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', color: COLORS.textPrimary }}>{shortName(it.campaign)}</td>
+                          <td style={{ ...td, textAlign: 'left' }}>{TYPE_LABEL[a.type]}</td>
+                          <td style={{ ...td, textAlign: 'left', color: SEG_COLOR[a.segment] }}>{SEG_LABEL[a.segment]}</td>
+                          <td style={{ ...td, textAlign: 'left' }}>
+                            <select aria-label={`Segment of ${shortName(it.campaign)}`} value={cfg.overrides[it.campaign] ?? 'auto'} style={sel}
+                              onChange={(e) => {
+                                const o = { ...cfg.overrides };
+                                if (e.target.value === 'auto') delete o[it.campaign]; else o[it.campaign] = e.target.value as SegKey;
+                                upd({ overrides: o });
+                              }}>
+                              <option value="auto">auto</option>
+                              {(['ST', 'GN', 'CW', 'NONE'] as SegKey[]).map((k) => <option key={k} value={k}>{SEG_LABEL[k]}</option>)}
+                            </select>
+                          </td>
+                          <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', color: a.note ? COLORS.amber : COLORS.textMuted }}>{a.note ?? why}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 14 }}>
+        <button type="button" style={secondaryButton} onClick={() => downloadText('history-auditor-segments.json', JSON.stringify(cfg, null, 2), 'application/json')}>Export segment setup (JSON)</button>
+        <button type="button" style={secondaryButton} onClick={() => importRef.current?.click()}>Import segment setup</button>
+        <button type="button" style={secondaryButton} onClick={() => { setCfg({ ...defaultSegmentConfig(), enabled: cfg.enabled }); setMsg('Defaults restored.'); }}>Reset to defaults</button>
+        <input
+          ref={importRef}
+          type="file"
+          accept=".json,application/json"
+          aria-label="Import segment setup file"
+          style={{ display: 'none' }}
+          onChange={(e) => {
+            const f = e.target.files?.[0];
+            e.target.value = '';
+            if (!f) return;
+            f.text().then((txt) => {
+              try {
+                setCfg(normalizeSegmentConfig(JSON.parse(txt)));
+                setMsg(`Imported ${f.name}.`);
+              } catch {
+                setMsg(`${f.name}: not a valid segment setup file.`);
+              }
+            }).catch(() => setMsg(`${f.name}: could not be read.`));
+          }}
+        />
+        <span style={{ color: COLORS.textMuted }}>The setup is remembered in this browser; export it to keep one file per client.</span>
+        {msg && <span style={{ color: COLORS.teal }}>{msg}</span>}
+      </div>
+    </div>
+  );
+}
+
+// ----------------------------------------------------------------------------
+// Segment scorecard block
+// ----------------------------------------------------------------------------
+
+function statusChip(s: 'ok' | 'miss' | 'na' | null): ReactNode {
+  if (s === null) return null;
+  if (s === 'ok') return <Chip color={COLORS.green}>on target</Chip>;
+  if (s === 'miss') return <Chip color={COLORS.coral}>off target</Chip>;
+  return <Chip color={COLORS.textMuted}>n/a</Chip>;
+}
+
+function SegmentScorecard({ A }: { A: Analysis }) {
+  if (!A.segEnabled || A.segments.length === 0) return null;
+  return (
+    <div style={{ overflowX: 'auto' }}>
+      <div style={{ ...labelStyle, marginBottom: 8 }}>By segment, last {A.params.windowDays} days</div>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+        <thead>
+          <tr>
+            <th style={{ ...th, textAlign: 'left' }}>Segment</th>
+            <th style={th}>Campaigns</th>
+            <th style={th}>Cost</th>
+            <th style={th}>Sales</th>
+            <th style={th}>PNO</th>
+            <th style={th}>ROAS</th>
+            <th style={{ ...th, textAlign: 'left' }}>KPI</th>
+            <th style={{ ...th, textAlign: 'left' }}>Actual</th>
+            <th style={th}>Status</th>
+            <th style={{ ...th, textAlign: 'left' }}>Guardrail</th>
+          </tr>
+        </thead>
+        <tbody>
+          {A.segments.map((s) => (
+            <tr key={s.key}>
+              <td style={{ ...td, textAlign: 'left', color: SEG_COLOR[s.key] }}>{s.label}</td>
+              <td style={td}>{s.n}{s.flagged ? ` (${s.flagged} flagged)` : ''}</td>
+              <td style={td}>{fmtInt(s.cost)}</td>
+              <td style={td}>{fmtInt(s.value)}</td>
+              <td style={td}>{fmtPno(s.pno, 1)}</td>
+              <td style={td}>{fmtRoas(s.roas)}</td>
+              <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>{s.kpiText}</td>
+              <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal', color: COLORS.textPrimary }}>{s.actualText}</td>
+              <td style={td}>{statusChip(s.status)}</td>
+              <td style={{ ...td, textAlign: 'left', whiteSpace: 'normal' }}>{s.guardText ? <>{s.guardText} {statusChip(s.guardStatus)}</> : '—'}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+
+      <div style={{ ...labelStyle, margin: '18px 0 8px' }}>Segment × campaign type</div>
+      <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
+        <thead>
+          <tr>
+            <th style={{ ...th, textAlign: 'left' }}>Segment</th>
+            <th style={{ ...th, textAlign: 'left' }}>Type</th>
+            <th style={th}>Campaigns</th>
+            <th style={th}>Cost</th>
+            <th style={th}>Sales</th>
+            <th style={th}>PNO</th>
+            <th style={th}>Impr. share</th>
+          </tr>
+        </thead>
+        <tbody>
+          {A.segments.flatMap((s) => s.byType.map((t) => (
+            <tr key={s.key + t.type}>
+              <td style={{ ...td, textAlign: 'left', color: SEG_COLOR[s.key] }}>{s.label}</td>
+              <td style={{ ...td, textAlign: 'left' }}>{TYPE_LABEL[t.type]}</td>
+              <td style={td}>{t.n}</td>
+              <td style={td}>{fmtInt(t.cost)}</td>
+              <td style={td}>{fmtInt(t.value)}</td>
+              <td style={td}>{fmtPno(t.pno, 1)}</td>
+              <td style={td}>{t.isW !== null ? Math.round(t.isW * 100) + '%' : '—'}</td>
+            </tr>
+          )))}
+        </tbody>
+      </table>
+      <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginTop: 8, lineHeight: 1.7 }}>
+        Impression share is not reported for Performance Max. Value-poor campaigns are left out of cost / sales / PNO. Segment impression share is weighted by impressions.
+      </div>
+    </div>
+  );
+}
+
 // ----------------------------------------------------------------------------
 // Action plan
 // ----------------------------------------------------------------------------
@@ -2653,10 +3533,12 @@ const STATUS_COLOR: Record<StatusKey, string> = {
 
 function FindingCard({ f }: { f: Finding }) {
   const meta = TIER_META[f.tier];
+  const segChip = f.segment && f.segment !== 'NONE' ? <Chip color={SEG_COLOR[f.segment]}>{f.segment}</Chip> : null;
   return (
     <div style={{ ...panel, borderLeft: `3px solid ${meta.color}`, fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.65 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 8 }}>
         <span style={{ fontFamily: FONT_DISPLAY, fontSize: 18, color: COLORS.textPrimary }}>{f.title}</span>
+        {segChip}
         {confChip(f.confidence)}
         {f.impact >= 500 && f.tier !== 'wait' && <Chip color={COLORS.textSecondary} dim={COLORS.border}>≈ {fmtInt(f.impact)} CZK</Chip>}
       </div>
@@ -2687,11 +3569,13 @@ function FindingCard({ f }: { f: Finding }) {
 
 function ActionPlan({ A, target }: { A: Analysis; target: number }) {
   const [tierFilter, setTierFilter] = useState<Tier | 'all'>('all');
+  const [segFilter, setSegFilter] = useState<SegKey | 'all'>('all');
+  const shown = useMemo(() => (segFilter === 'all' ? A.findings : A.findings.filter((f) => f.segment === segFilter)), [A.findings, segFilter]);
   const counts = useMemo(() => {
     const m = new Map<Tier, number>();
-    A.findings.forEach((f) => m.set(f.tier, (m.get(f.tier) ?? 0) + 1));
+    shown.forEach((f) => m.set(f.tier, (m.get(f.tier) ?? 0) + 1));
     return m;
-  }, [A.findings]);
+  }, [shown]);
   const acc = A.account;
   const be = 1 / target;
   const tiers = TIER_ORDER.filter((tr) => (counts.get(tr) ?? 0) > 0 && (tierFilter === 'all' || tierFilter === tr));
@@ -2712,7 +3596,7 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
           </div>
           <div>
             <div style={labelStyle}>Target</div>
-            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: COLORS.textPrimary }}>≤ {Math.round(target * 100)}% / {be.toFixed(2)}</div>
+            <div style={{ fontFamily: FONT_DISPLAY, fontSize: 28, color: COLORS.textPrimary }}>{A.segEnabled ? 'per segment' : `≤ ${Math.round(target * 100)}% / ${be.toFixed(2)}`}</div>
           </div>
           <div>
             <div style={labelStyle}>{acc.excess > 0 ? 'Over target' : 'Under target'}</div>
@@ -2728,11 +3612,16 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
 
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 20 }}>
         <button type="button" onClick={() => setTierFilter('all')} style={{ ...secondaryButton, color: tierFilter === 'all' ? COLORS.amber : COLORS.textSecondary, borderColor: tierFilter === 'all' ? COLORS.amberDim : COLORS.border }}>
-          All ({A.findings.length})
+          All ({shown.length})
         </button>
         {TIER_ORDER.filter((tr) => (counts.get(tr) ?? 0) > 0).map((tr) => (
           <button key={tr} type="button" onClick={() => setTierFilter(tr)} style={{ ...secondaryButton, color: tierFilter === tr ? TIER_META[tr].color : COLORS.textSecondary, borderColor: tierFilter === tr ? TIER_META[tr].dim : COLORS.border }}>
             {TIER_META[tr].label} ({counts.get(tr)})
+          </button>
+        ))}
+        {A.segEnabled && (['all', 'ST', 'GN', 'CW', 'NONE'] as const).filter((k) => k === 'all' || A.segments.some((s) => s.key === k)).map((k) => (
+          <button key={k} type="button" aria-label={`Segment filter ${k}`} onClick={() => setSegFilter(k)} style={{ ...secondaryButton, color: segFilter === k ? (k === 'all' ? COLORS.amber : SEG_COLOR[k]) : COLORS.textSecondary, borderColor: segFilter === k ? COLORS.amberDim : COLORS.border }}>
+            {k === 'all' ? 'All segments' : k === 'NONE' ? 'Unassigned' : k}
           </button>
         ))}
         <button type="button" style={{ ...secondaryButton, marginLeft: 'auto' }} onClick={() => downloadText(`history-auditor-plan-${A.maxDay}.csv`, findingsToCsv(A.findings), 'text/csv')}>
@@ -2753,7 +3642,7 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
             <span style={{ fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textMuted, marginLeft: 12 }}>{TIER_META[tr].sub}</span>
           </div>
           <div style={{ display: 'grid', gap: 12 }}>
-            {A.findings.filter((f) => f.tier === tr).map((f) => <FindingCard key={f.id} f={f} />)}
+            {shown.filter((f) => f.tier === tr).map((f) => <FindingCard key={f.id} f={f} />)}
           </div>
         </section>
       ))}
@@ -2766,18 +3655,24 @@ function ActionPlan({ A, target }: { A: Analysis; target: number }) {
 // ----------------------------------------------------------------------------
 
 function Scorecard({ A, target }: { A: Analysis; target: number }) {
+  const sg = A.segEnabled;
   return (
     <div style={{ display: 'grid', gap: 24 }}>
+      <SegmentScorecard A={A} />
       <div style={{ overflowX: 'auto' }}>
         <div style={{ ...labelStyle, marginBottom: 8 }}>Campaigns, last {A.params.windowDays} days ({A.windowStart} → {A.matureEnd})</div>
         <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
           <thead>
             <tr>
               <th style={{ ...th, textAlign: 'left' }}>Campaign</th>
+              {sg && <th style={{ ...th, textAlign: 'left' }}>Segment</th>}
+              {sg && <th style={{ ...th, textAlign: 'left' }}>Type</th>}
               <th style={th}>Cost</th>
               <th style={th}>Sales</th>
               <th style={th}>PNO</th>
               <th style={th}>ROAS</th>
+              {sg && <th style={th}>Target PNO</th>}
+              {sg && <th style={th}>Impr. share</th>}
               <th style={th}>vs target</th>
               <th style={th}>Budget</th>
               <th style={th}>Util.</th>
@@ -2794,10 +3689,14 @@ function Scorecard({ A, target }: { A: Analysis; target: number }) {
                   {v.state && v.state !== 'Enabled' && <span style={{ marginLeft: 8 }}><Chip color={COLORS.textMuted} dim={COLORS.border}>{v.state}</Chip></span>}
                   {v.valuePoor && <span style={{ marginLeft: 8 }}><Chip color={COLORS.amber}>value-poor</Chip></span>}
                 </td>
+                {sg && <td style={{ ...td, textAlign: 'left', color: SEG_COLOR[v.segment] }}>{v.segment === 'NONE' ? 'Unassigned' : v.segment}{v.segAssign && v.segAssign.note ? ' ⚠' : ''}</td>}
+                {sg && <td style={{ ...td, textAlign: 'left' }}>{TYPE_LABEL[v.cType]}</td>}
                 <td style={td}>{fmtInt(v.win.cost)}</td>
                 <td style={td}>{fmtInt(v.win.value)}</td>
-                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, target) }}>{fmtPno(v.win.pno, 1)}</td>
-                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, target) }}>{fmtRoas(v.win.roas)}</td>
+                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, v.target) }}>{fmtPno(v.win.pno, 1)}</td>
+                <td style={{ ...td, color: v.valuePoor ? COLORS.textMuted : pnoColor(v.win.pno, v.target) }}>{fmtRoas(v.win.roas)}</td>
+                {sg && <td style={td}>{fmtPno(v.target, 1)}</td>}
+                {sg && <td style={td}>{v.isW !== null ? Math.round(v.isW * 100) + '%' : '—'}</td>}
                 <td style={{ ...td, color: v.excess > 0 && !v.valuePoor ? COLORS.coral : COLORS.green }}>
                   {v.valuePoor ? '—' : (v.excess > 0 ? '+' : '−') + fmtInt(Math.abs(v.excess))}
                 </td>
@@ -2811,7 +3710,7 @@ function Scorecard({ A, target }: { A: Analysis; target: number }) {
           </tbody>
         </table>
         <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginTop: 8, lineHeight: 1.7 }}>
-          "vs target" = cost − {Math.round(target * 100)}% × sales: the CZK spent above (+) or below (−) what the target allows. Util. = cost ÷ (budget × days); above 100% means the campaign overspends its daily budget on some days.
+          "vs target" = cost − {sg ? "each campaign's own target PNO" : `${Math.round(target * 100)}%`} × sales: the CZK spent above (+) or below (−) what the target allows. Util. = cost ÷ (budget × days); above 100% means the campaign overspends its daily budget on some days.
         </div>
       </div>
 
@@ -2900,10 +3799,11 @@ const VERDICT_META: Record<Verdict, { label: string; color: string }> = {
   hold: { label: 'too early', color: COLORS.blue }
 };
 
-function RegimesView({ A, target }: { A: Analysis; target: number }) {
+function RegimesView({ A }: { A: Analysis }) {
   const [sel, setSel] = useState<string>(A.campaigns[0]?.campaign ?? '');
   const view = A.campaigns.find((v) => v.campaign === sel) ?? A.campaigns[0];
   if (!view) return null;
+  const target = view.target;
   const trTo = new Map<string, Transition>();
   view.transitions.forEach((tr) => trTo.set(tr.to.id, tr));
   return (
@@ -3003,7 +3903,7 @@ function DriverBar({ value, max, color }: { value: number; max: number; color: s
   );
 }
 
-function DriversView({ A, target }: { A: Analysis; target: number }) {
+function DriversView({ A }: { A: Analysis }) {
   const [sel, setSel] = useState<string>(A.campaigns[0]?.campaign ?? '');
   const [cmp, setCmp] = useState<string>('window');
   const view = A.campaigns.find((v) => v.campaign === sel) ?? A.campaigns[0];
@@ -3157,7 +4057,7 @@ function DriversView({ A, target }: { A: Analysis; target: number }) {
             <div style={panel}>
               <div style={{ ...labelStyle, marginBottom: 4 }}>PNO {fmtPno(bx.pno)} → {fmtPno(ax.pno)} · ROAS {fmtRoas(1 / bx.pno)} → {fmtRoas(1 / ax.pno)}</div>
               <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, marginBottom: 10 }}>
-                PNO = cost per click ÷ (conversion rate × order value). Bars to the right made PNO worse, to the left better (target {Math.round(target * 100)}%).
+                PNO = cost per click ÷ (conversion rate × order value). Bars to the right made PNO worse, to the left better (target {Math.round(view.target * 1000) / 10}%).
               </div>
               <table style={{ width: '100%', borderCollapse: 'collapse', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
                 <tbody>
@@ -3297,10 +4197,25 @@ export default function HistoryAuditorPage() {
   const [targetPct, setTargetPct] = useState('30');
   const [lag, setLag] = useState('3');
   const [windowDays, setWindowDays] = useState('28');
+  const [seg, setSegState] = useState<SegmentConfig>(() => defaultSegmentConfig());
   const inputRef = useRef<HTMLInputElement>(null);
   const [range, setRange] = useState('the last 90 days, ending yesterday');
   useEffect(() => {
     setRange(suggestedRange());
+    try {
+      const raw = window.localStorage.getItem(SEG_STORAGE_KEY);
+      if (raw) setSegState(normalizeSegmentConfig(JSON.parse(raw)));
+    } catch {
+      /* storage unavailable — defaults */
+    }
+  }, []);
+  const setSeg = useCallback((c: SegmentConfig) => {
+    setSegState(c);
+    try {
+      window.localStorage.setItem(SEG_STORAGE_KEY, JSON.stringify(c));
+    } catch {
+      /* ignore */
+    }
   }, []);
 
   const ingest = useCallback(async (files: File[]) => {
@@ -3336,9 +4251,18 @@ export default function HistoryAuditorPage() {
     return {
       target: Number.isFinite(tp) && tp >= 5 && tp <= 100 ? tp / 100 : DEFAULT_TARGET_PNO,
       lag: Number.isFinite(lg) && lg >= 0 && lg <= 10 ? Math.round(lg) : DEFAULT_LAG_DAYS,
-      windowDays: Number.isFinite(wd) && wd >= 7 && wd <= 90 ? Math.round(wd) : DEFAULT_WINDOW_DAYS
+      windowDays: Number.isFinite(wd) && wd >= 7 && wd <= 90 ? Math.round(wd) : DEFAULT_WINDOW_DAYS,
+      seg: seg.enabled ? seg : null
     };
-  }, [targetPct, lag, windowDays]);
+  }, [targetPct, lag, windowDays, seg]);
+
+  const segItems = useMemo(() => {
+    const m = new Map<string, string | null>();
+    (perf?.rows ?? []).forEach((r) => { if (!m.has(r.campaign) || m.get(r.campaign) === null) m.set(r.campaign, r.type ?? null); });
+    (camps?.rows ?? []).forEach((c) => { if (m.has(c.campaign) && m.get(c.campaign) === null) m.set(c.campaign, c.type ?? null); });
+    return Array.from(m.entries()).map(([campaign, type]) => ({ campaign, type })).sort((a, b) => (a.campaign < b.campaign ? -1 : 1));
+  }, [perf, camps]);
+  const segAssigns = useMemo(() => assignSegments(segItems, seg), [segItems, seg]);
 
   const result = useMemo<{ A: Analysis | null; error: string | null }>(() => {
     if (!perf || perf.rows.length === 0 || !ledger || ledger.rows.length === 0) return { A: null, error: null };
@@ -3430,7 +4354,7 @@ export default function HistoryAuditorPage() {
 
         <div style={{ ...panel, marginBottom: 20, display: 'flex', gap: 24, flexWrap: 'wrap', alignItems: 'flex-end', fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary }}>
           <label>
-            <div style={{ ...labelStyle, marginBottom: 4 }}>Target PNO (%)</div>
+            <div style={{ ...labelStyle, marginBottom: 4 }}>{seg.enabled ? 'Global target PNO (%)' : 'Target PNO (%)'}</div>
             <input value={targetPct} onChange={(e) => setTargetPct(e.target.value)} inputMode="decimal" style={inputStyle} />
           </label>
           <label>
@@ -3447,6 +4371,8 @@ export default function HistoryAuditorPage() {
             PNO = cost ÷ conversion value. Both PNO and ROAS are shown everywhere.
           </div>
         </div>
+
+        <SegmentPanel cfg={seg} setCfg={setSeg} items={segItems} assigns={segAssigns} globalTarget={params.target} />
 
         <div
           onDragOver={(e) => { e.preventDefault(); setDragging(true); }}
@@ -3546,8 +4472,8 @@ export default function HistoryAuditorPage() {
 
             {tab === 'plan' && <ActionPlan A={A} target={target} />}
             {tab === 'score' && <Scorecard A={A} target={target} />}
-            {tab === 'regimes' && <RegimesView A={A} target={target} />}
-            {tab === 'drivers' && <DriversView A={A} target={target} />}
+            {tab === 'regimes' && <RegimesView A={A} />}
+            {tab === 'drivers' && <DriversView A={A} />}
             {tab === 'ledger' && <LedgerView A={A} />}
 
             <div style={{ marginTop: 32, fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7, maxWidth: 820 }}>
