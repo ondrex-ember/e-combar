@@ -28,6 +28,9 @@
  *     a date (with stop-loss), reuse what worked, don't repeat, notes.
  *   - Drivers tab: PNO = CPC / (CVR x AOV); value = eligible impressions x IS x CTR x CVR x AOV,
  *     split with log-mean weights (accounting, not causality).
+ *   - Patterns tab: binary-segmentation scan for shifts in clicks / click price / sales (per campaign and
+ *     for the account total), each joined to the change history and to a control group; detectors for
+ *     zero-sales runs, spend spikes and weekday rhythm; regime-based response curves (elasticity).
  *   - Segment mode (optional): campaigns are assigned to ST / GN / CW by name rules + campaign
  *     type; each segment has its own KPI (GN PNO/ROAS, CW PNO/ROAS/CPA + guardrails, ST impression
  *     share with a PNO guardrail). Setup is kept in localStorage and can be exported as JSON.
@@ -2121,6 +2124,679 @@ function buildSegmentFindings(views: CampaignView[], cfg: SegmentConfig, W: numb
   return out;
 }
 // ============================================================================
+// ENGINE · PART G — patterns
+//
+//   1. Changepoint scan: finds days where a campaign's traffic (clicks), click price (CPC) or sales level
+//      shifted. Significance comes from a block permutation test (whole weeks are shuffled, so the weekday
+//      rhythm stays inside the blocks and does not fake a shift).
+//   2. Every shift is joined to the change ledger ("explained by …" / "nothing logged") and compared with a
+//      control group — other campaigns that were left alone around that day — to separate a campaign problem
+//      from a market / season / tracking effect.
+//   3. Detectors for patterns that are not a shift: a run of zero-sales days (tracking / site suspect),
+//      spend spikes, a strong weekday rhythm.
+//   4. Response curve: sales per day against cost per day across a campaign's stable periods → elasticity,
+//      marginal ROAS at the current spend and the spend where the marginal ROAS meets the break-even.
+// This is observational: a "campaign-specific" verdict says the move was not shared by comparable campaigns,
+// not that the cause is known.
+// ============================================================================
+
+type SeriesKey = 'clicks' | 'cpc' | 'value';
+
+const SERIES_LABEL: Record<SeriesKey, string> = { clicks: 'Clicks per day', cpc: 'Cost per click', value: 'Sales per day' };
+const SCAN_MIN_DAYS = 28;
+const SCAN_SEG = 7;
+const SCAN_LAMBDA = 100; // squared z: a split must beat the series' own robust noise by z ≥ 10
+const WEEK_MIN = 9;
+const WEEK_SEG = 3;
+const SCAN_MIN_RATIO = 1.25;
+const CTRL_WINDOW = 14;
+
+interface SeriesPoint {
+  date: string;
+  x: number; // transformed value used by the test
+  raw: number;
+}
+
+interface ShiftSeries {
+  key: SeriesKey;
+  label: string;
+  before: number;
+  after: number;
+  ratio: number;
+  z: number; // size of the shift in units of the series' own noise
+}
+
+type ControlVerdict = 'campaign' | 'market' | 'inconclusive' | 'none';
+
+interface Shift {
+  campaign: string;
+  day: string; // first day at the new level
+  series: ShiftSeries[];
+  name: string; // plain-language pattern name
+  valueBefore: number; // sales per day, CTRL_WINDOW days before
+  valueAfter: number;
+  impactPerDay: number;
+  direction: 'up' | 'down' | 'mixed';
+  explainedBy: Cluster | null;
+  ledgerText: string;
+  controlVerdict: ControlVerdict;
+  controlText: string;
+  controlN: number;
+  controlRatio: number | null;
+  ownRatio: number | null;
+  drivers: Drivers | null;
+  ongoing: boolean; // the newest mature days are still at the new level
+}
+
+interface MarketEvent {
+  day: string;
+  campaigns: string[]; // campaigns that moved the same way
+  total: number; // campaigns that could be compared
+  direction: 'up' | 'down';
+  wide: boolean; // most campaigns moved together
+  series: ShiftSeries[];
+  loggedCampaigns: number; // campaigns with a logged change in the 7 days before
+  text: string;
+}
+
+interface PatternFlag {
+  id: string;
+  kind: 'zeroStreak' | 'spendSpike' | 'weekday';
+  campaign: string | null;
+  tier: 'now' | 'week' | 'info';
+  title: string;
+  plain: string;
+  numbers: string[];
+  doThis: string;
+  rule: string;
+  impact: number;
+}
+
+interface ResponsePoint {
+  label: string;
+  cost: number; // per day
+  value: number; // per day
+  days: number;
+  current: boolean;
+}
+
+interface ResponseCurve {
+  n: number;
+  b: number; // elasticity of sales to spend
+  a: number; // ln-intercept
+  r2: number;
+  points: ResponsePoint[];
+  spread: number; // max / min cost
+  currentCost: number;
+  currentValue: number;
+  mroas: number; // marginal ROAS at the current spend = b × average ROAS
+  breakEven: number; // 1 / target PNO
+  optimalCost: number | null; // spend where marginal ROAS = break-even (b < 1)
+  confidence: Confidence;
+  note: string;
+}
+
+interface PatternsResult {
+  shifts: Shift[];
+  market: MarketEvent[];
+  flags: PatternFlag[];
+}
+
+function medianOf(a: number[]): number {
+  if (a.length === 0) return 0;
+  const s = a.slice().sort((x, y) => x - y);
+  const m = Math.floor(s.length / 2);
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2;
+}
+
+function buildSeries(days: DayAgg[], key: SeriesKey): SeriesPoint[] {
+  const out: SeriesPoint[] = [];
+  for (const d of days) {
+    if (key === 'clicks') {
+      if (d.cost <= 0 && d.clicks <= 0) continue;
+      out.push({ date: d.date, x: Math.log(d.clicks + 1), raw: d.clicks });
+    } else if (key === 'cpc') {
+      if (d.clicks <= 0 || d.cost <= 0) continue;
+      const c = d.cost / d.clicks;
+      out.push({ date: d.date, x: Math.log(c), raw: c });
+    } else {
+      if (d.cost <= 0 && d.clicks <= 0) continue;
+      out.push({ date: d.date, x: Math.sqrt(Math.max(0, d.value)), raw: d.value });
+    }
+  }
+  return out;
+}
+
+interface RawShift {
+  date: string;
+  key: SeriesKey;
+  before: number;
+  after: number;
+  z: number;
+}
+
+/** Noise level of a series from its lag differences (a step or trend only touches a few of them): robust, weekday-proof at lag 7. */
+function robustSigma(x: number[], lag: number): number {
+  const d: number[] = [];
+  for (let i = lag; i < x.length; i++) d.push(x[i] - x[i - lag]);
+  if (d.length < 4) return 0;
+  const m = medianOf(d);
+  return (1.4826 * medianOf(d.map((v) => Math.abs(v - m)))) / Math.SQRT2;
+}
+
+/**
+ * Binary segmentation on a mean-shift model. A split is accepted when n_l·n_r/n · (mean_l − mean_r)² / σ² ≥ λ,
+ * with σ estimated robustly from the series' own lag differences, so a steady campaign needs a small jump and a
+ * noisy one a large jump. Steps already found do not inflate the noise estimate.
+ */
+function scanSeries(pts: SeriesPoint[], key: SeriesKey, weekly: boolean): RawShift[] {
+  const out: RawShift[] = [];
+  const minSeg = weekly ? WEEK_SEG : SCAN_SEG;
+  const minLen = weekly ? WEEK_MIN : SCAN_MIN_DAYS;
+  const x = pts.map((p) => p.x);
+  const n = x.length;
+  if (n < minLen) return out;
+  const mean = sumOf(x) / n;
+  const sd = Math.sqrt(sumOf(x.map((v) => (v - mean) * (v - mean))) / Math.max(1, n - 1));
+  const sigma = Math.max(robustSigma(x, weekly ? 1 : 7), 0.1 * sd, 1e-9);
+  const s1 = new Float64Array(n + 1);
+  for (let i = 0; i < n; i++) s1[i + 1] = s1[i] + x[i];
+  const rec = (lo: number, hi: number, depth: number): void => {
+    const len = hi - lo;
+    if (len < minLen || depth >= 4) return;
+    let best = { k: -1, g: 0 };
+    for (let k = lo + minSeg; k <= hi - minSeg; k++) {
+      const nl = k - lo;
+      const nr = hi - k;
+      const ml = (s1[k] - s1[lo]) / nl;
+      const mr = (s1[hi] - s1[k]) / nr;
+      const g = ((nl * nr) / len) * (ml - mr) * (ml - mr) / (sigma * sigma);
+      if (g > best.g) best = { k, g };
+    }
+    if (best.k < 0 || best.g < SCAN_LAMBDA) return;
+    const left = pts.slice(lo, best.k);
+    const right = pts.slice(best.k, hi);
+    const mb = sumOf(left.map((q) => q.raw)) / left.length;
+    const ma = sumOf(right.map((q) => q.raw)) / right.length;
+    const lowVolume = key === 'clicks' ? Math.max(mb, ma) < 3 : key === 'value' ? Math.max(mb, ma) <= 0 : false;
+    const ratio = mb > 0 ? ma / mb : ma > 0 ? Infinity : 1;
+    if (lowVolume || !(ratio >= SCAN_MIN_RATIO || ratio <= 1 / SCAN_MIN_RATIO)) return;
+    out.push({ date: right[0].date, key, before: mb, after: ma, z: Math.sqrt(best.g) });
+    rec(lo, best.k, depth + 1);
+    rec(best.k, hi, depth + 1);
+  };
+  rec(0, n, 0);
+  return out;
+}
+
+function sumWindow(days: DayAgg[], from: string, to: string, pick: (d: DayAgg) => number): { sum: number; n: number } {
+  let s = 0;
+  let n = 0;
+  for (const d of days) {
+    if (d.date >= from && d.date <= to) {
+      s += pick(d);
+      n++;
+    }
+  }
+  return { sum: s, n };
+}
+
+/** '+25%', '−40%', '×12', 'from ~0' — safe for huge or undefined ratios. */
+function fmtRatio(r: number | null): string {
+  if (r === null || !Number.isFinite(r)) return 'from ~0';
+  if (r >= 1000) return 'from ~0';
+  if (r >= 10) return '×' + (r >= 100 ? Math.round(r) : r.toFixed(0));
+  const p = Math.round((r - 1) * 100);
+  return (p >= 0 ? '+' : '−') + Math.abs(p) + '%';
+}
+
+function shiftName(series: ShiftSeries[], valueRatio: number | null): string {
+  const get = (k: SeriesKey) => series.find((s) => s.key === k);
+  const c = get('clicks');
+  const p = get('cpc');
+  const v = get('value');
+  const up = (s: ShiftSeries | undefined) => (s ? s.ratio > 1 : false);
+  if (p && c) return up(p) ? (up(c) ? 'Traffic and click price both up' : 'Fewer clicks at a higher price (auction pressure)') : up(c) ? 'More clicks at a lower price' : 'Traffic and click price both down';
+  if (c && !v && valueRatio !== null) {
+    if (up(c)) return valueRatio < 0.9 ? 'More traffic, sales did not follow' : valueRatio > 1.1 ? 'Traffic and sales up together' : 'More traffic, sales flat';
+    return valueRatio > 1.1 ? 'Fewer clicks, sales held up' : valueRatio < 0.9 ? 'Traffic and sales fell together' : 'Fewer clicks, sales flat';
+  }
+  if (c && v) return up(c) ? (up(v) ? 'Traffic and sales up together' : 'More traffic, sales did not follow') : up(v) ? 'Fewer clicks, sales held up' : 'Traffic and sales fell together';
+  if (p) return up(p) ? 'Click price up' : 'Click price down';
+  if (c) return up(c) ? 'Traffic up' : 'Traffic down (reach lost)';
+  if (v) return up(v) ? 'Sales per day up (traffic and click price unchanged)' : 'Sales per day down (traffic and click price unchanged) — conversion or basket';
+  return 'Level shift';
+}
+
+/** Weekly sales per day (weeks counted back from the last mature day; a week needs 5+ days). */
+function weeklyValueSeries(days: DayAgg[], matureEnd: string): SeriesPoint[] {
+  const buckets = new Map<number, DayAgg[]>();
+  days.forEach((d) => {
+    if (d.cost <= 0 && d.clicks <= 0) return;
+    const k = Math.floor(daysBetween(d.date, matureEnd) / 7);
+    const l = buckets.get(k) ?? [];
+    l.push(d);
+    buckets.set(k, l);
+  });
+  const out: SeriesPoint[] = [];
+  Array.from(buckets.keys()).sort((a, b) => b - a).forEach((k) => {
+    const l = buckets.get(k) as DayAgg[];
+    if (l.length < 5) return;
+    const perDay = sumOf(l.map((d) => d.value)) / l.length;
+    out.push({ date: l.map((d) => d.date).sort()[0], x: Math.sqrt(Math.max(0, perDay)), raw: perDay });
+  });
+  return out;
+}
+
+function groupRaw(raws: RawShift[]): RawShift[][] {
+  const sorted = raws.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  const groups: RawShift[][] = [];
+  for (const r of sorted) {
+    const g = groups[groups.length - 1];
+    if (g && daysBetween(g[g.length - 1].date, r.date) <= 3) g.push(r);
+    else groups.push([r]);
+  }
+  return groups;
+}
+
+function summarizeGroup(g: RawShift[]): { series: ShiftSeries[]; day: string } {
+  const keys: SeriesKey[] = ['clicks', 'cpc', 'value'];
+  const byKey = new Map<SeriesKey, RawShift>();
+  g.forEach((r) => {
+    const ex = byKey.get(r.key);
+    if (!ex || r.z > ex.z) byKey.set(r.key, r);
+  });
+  const series: ShiftSeries[] = keys.filter((k) => byKey.has(k)).map((k) => {
+    const r = byKey.get(k) as RawShift;
+    return { key: k, label: SERIES_LABEL[k], before: r.before, after: r.after, ratio: r.before > 0 ? r.after / r.before : Infinity, z: r.z };
+  });
+  const days = g.map((r) => r.date).sort();
+  return { series, day: days[Math.floor(days.length / 2)] };
+}
+
+function scanShifts(views: CampaignView[], matureEnd: string, haveActions: boolean): Shift[] {
+  const out: Shift[] = [];
+  const keys: SeriesKey[] = ['clicks', 'cpc', 'value'];
+  for (const v of views) {
+    const mature = v.daily.filter((d) => d.date <= matureEnd);
+    if (mature.length < SCAN_MIN_DAYS) continue;
+    const raws: RawShift[] = [];
+    for (const k of keys) {
+      if (k === 'value' && v.valuePoor) continue;
+      if (k === 'value') raws.push(...scanSeries(weeklyValueSeries(mature, matureEnd), k, true));
+      else raws.push(...scanSeries(buildSeries(mature, k), k, false));
+    }
+    if (raws.length === 0) continue;
+    for (const g of groupRaw(raws)) {
+      const { series, day } = summarizeGroup(g);
+      const bFrom = addDays(day, -CTRL_WINDOW);
+      const bTo = addDays(day, -1);
+      const aTo = addDays(day, CTRL_WINDOW - 1);
+      const daysB = mature.filter((d) => d.date >= bFrom && d.date <= bTo);
+      const daysA = mature.filter((d) => d.date >= day && d.date <= aTo);
+      const vb = daysB.length ? sumOf(daysB.map((d) => d.value)) / daysB.length : 0;
+      const va = daysA.length ? sumOf(daysA.map((d) => d.value)) / daysA.length : 0;
+      // ledger join: a change cluster of this campaign shortly before (or on) the shift
+      const cand = v.clusters.filter((c) => c.start >= addDays(day, -7) && c.start <= addDays(day, 1));
+      const explainedBy = cand.length ? cand[cand.length - 1] : null;
+      const ledgerText = explainedBy
+        ? `Follows a logged change on ${explainedBy.start}: ${explainedBy.changes.slice(0, 3).join(' · ')}`
+        : 'No change logged for this campaign in the 7 days before — look for an outside cause (competitors, promotion, stock, site, tracking, season).';
+      // control group: comparable campaigns left alone around the day
+      const undisturbed = (o: CampaignView) =>
+        o.campaign !== v.campaign && !o.valuePoor && !o.clusters.some((c) => c.start >= addDays(day, -10) && c.start <= addDays(day, 10));
+      let pool = views.filter((o) => undisturbed(o) && o.cType === v.cType);
+      if (pool.length < 2) pool = views.filter(undisturbed);
+      const useValue = series.some((s) => s.key === 'value') || !series.some((s) => s.key === 'clicks');
+      const pick = (d: DayAgg) => (useValue ? d.value : d.clicks);
+      let cb = 0;
+      let ca = 0;
+      let cn = 0;
+      for (const o of pool) {
+        const ob = sumWindow(o.daily.filter((d) => d.date <= matureEnd), bFrom, bTo, pick);
+        const oa = sumWindow(o.daily.filter((d) => d.date <= matureEnd), day, aTo, pick);
+        if (ob.n >= 7 && oa.n >= 7 && ob.sum > 0) {
+          cb += ob.sum / ob.n;
+          ca += oa.sum / oa.n;
+          cn++;
+        }
+      }
+      const ownB = useValue ? vb : daysB.length ? sumOf(daysB.map((d) => d.clicks)) / daysB.length : 0;
+      const ownA = useValue ? va : daysA.length ? sumOf(daysA.map((d) => d.clicks)) / daysA.length : 0;
+      const ownRatio = ownB > 0 ? ownA / ownB : null;
+      const ctrlRatio = cn >= 2 && cb > 0 ? ca / cb : null;
+      let verdict: ControlVerdict = 'none';
+      let controlText = cn === 0 ? 'No comparable campaign was left alone around that day, so there is nothing to compare with.' : `Only ${cn} comparable campaign was left alone around that day — at least 2 are needed for a verdict.`;
+      if (ctrlRatio !== null && ownRatio !== null && ownRatio > 0 && ctrlRatio > 0) {
+        const lo = Math.log(ownRatio);
+        const lc = Math.log(ctrlRatio);
+        const metric = useValue ? 'sales' : 'clicks';
+        if (Math.abs(lc) >= 0.15 && Math.abs(lo - lc) < 0.15) {
+          verdict = 'market';
+          controlText = `${cn} comparable campaign(s) moved the same way (${metric} ${fmtRatio(ctrlRatio)}) — more likely a market, season or tracking effect than something in this campaign.`;
+        } else if (Math.abs(lo - lc) >= 0.25) {
+          verdict = 'campaign';
+          controlText = `${cn} comparable campaign(s) moved only ${fmtRatio(ctrlRatio)} in ${metric} while this one moved ${fmtRatio(ownRatio)} — specific to this campaign.`;
+        } else {
+          verdict = 'inconclusive';
+          controlText = `${cn} comparable campaign(s) moved ${fmtRatio(ctrlRatio)} in ${metric} vs ${fmtRatio(ownRatio)} here — not clearly different.`;
+        }
+      }
+      const drivers = !v.valuePoor && daysB.length >= 4 && daysA.length >= 4 ? computeDrivers(daysB, daysA, haveActions) : null;
+      const lastDays = mature.slice(-7);
+      const lastVal = lastDays.length ? sumOf(lastDays.map((d) => d.value)) / lastDays.length : 0;
+      const ongoing = va > 0 || vb > 0 ? (va >= vb ? lastVal >= vb + 0.5 * (va - vb) : lastVal <= vb - 0.5 * (vb - va)) : false;
+      const downs = series.filter((s) => s.ratio < 1).length;
+      const direction: Shift['direction'] = downs === series.length ? 'down' : downs === 0 ? 'up' : 'mixed';
+      out.push({
+        campaign: v.campaign, day, series, name: shiftName(series, vb > 0 ? va / vb : null), valueBefore: vb, valueAfter: va, impactPerDay: va - vb,
+        direction, explainedBy, ledgerText, controlVerdict: verdict, controlText, controlN: cn, controlRatio: ctrlRatio, ownRatio,
+        drivers: drivers && drivers.valid ? drivers : null, ongoing
+      });
+    }
+  }
+  out.sort((a, b) => (a.day < b.day ? 1 : a.day > b.day ? -1 : a.campaign < b.campaign ? -1 : 1));
+  return out;
+}
+
+/** Scans the account total (all value-bearing campaigns summed) — a market, season or tracking move shows here long before it is visible in each noisy campaign. */
+function scanAccount(views: CampaignView[], matureEnd: string): MarketEvent[] {
+  const sc = views.filter((v) => !v.valuePoor);
+  if (sc.length < 3) return [];
+  const byDay = new Map<string, DayAgg>();
+  for (const v of sc) {
+    for (const d of v.daily) {
+      if (d.date > matureEnd) continue;
+      const a = byDay.get(d.date) ?? { date: d.date, cost: 0, value: 0, conv: 0, clicks: 0, impr: 0, purch: null, lostRank: null, lostBudget: null, searchIS: null, budget: null };
+      a.cost += d.cost;
+      a.value += d.value;
+      a.clicks += d.clicks;
+      a.impr += d.impr;
+      byDay.set(d.date, a);
+    }
+  }
+  const days = Array.from(byDay.values()).sort((a, b) => (a.date < b.date ? -1 : 1));
+  if (days.length < SCAN_MIN_DAYS) return [];
+  const raws: RawShift[] = [];
+  (['clicks', 'cpc', 'value'] as SeriesKey[]).forEach((k) => {
+    if (k === 'value') raws.push(...scanSeries(weeklyValueSeries(days, matureEnd), k, true));
+    else raws.push(...scanSeries(buildSeries(days, k), k, false));
+  });
+  const out: MarketEvent[] = [];
+  for (const g of groupRaw(raws)) {
+    const { series, day } = summarizeGroup(g);
+    const down = series.filter((s) => s.ratio < 1).length * 2 >= series.length;
+    const dir: 'up' | 'down' = down ? 'down' : 'up';
+    const bFrom = addDays(day, -CTRL_WINDOW);
+    const bTo = addDays(day, -1);
+    const aTo = addDays(day, CTRL_WINDOW - 1);
+    const useValue = series.some((s) => s.key === 'value') || !series.some((s) => s.key === 'clicks');
+    const pick = (d: DayAgg) => (useValue ? d.value : d.clicks);
+    const movers: string[] = [];
+    let comparable = 0;
+    for (const v of sc) {
+      const dd = v.daily.filter((d) => d.date <= matureEnd);
+      const b = sumWindow(dd, bFrom, bTo, pick);
+      const a = sumWindow(dd, day, aTo, pick);
+      if (b.n < 7 || a.n < 7 || b.sum <= 0) continue;
+      comparable++;
+      const lr = Math.log((a.sum / a.n + 1e-9) / (b.sum / b.n));
+      if ((dir === 'down' && lr <= -0.15) || (dir === 'up' && lr >= 0.15)) movers.push(v.campaign);
+    }
+    if (comparable < 3) continue;
+    const logged = sc.filter((v) => v.clusters.some((c) => c.start >= addDays(day, -7) && c.start <= addDays(day, 1))).length;
+    const wide = movers.length >= 0.6 * comparable;
+    const name = shiftName(series, null);
+    out.push({
+      day, campaigns: movers, total: comparable, direction: dir, wide, series, loggedCampaigns: logged,
+      text: wide
+        ? `The account total shifted ${dir} around ${day} (${name.toLowerCase()}), and ${movers.length} of ${comparable} campaigns moved the same way. A move this wide is rarely one campaign's doing.${logged >= 3 ? ` ${logged} campaigns also had a logged change in the 7 days before, so a bulk edit is the first suspect.` : ' Check tracking, site, stock, promotions and season first.'}`
+        : `The account total shifted ${dir} around ${day} (${name.toLowerCase()}), carried by ${movers.length} of ${comparable} campaigns.${logged > 0 ? ` ${logged} campaign(s) had a logged change shortly before.` : ' Nothing was logged shortly before.'}`
+    });
+  }
+  return out.sort((a, b) => (a.day < b.day ? 1 : -1));
+}
+
+// ----------------------------------------------------------------------------
+// Detectors that are not shifts
+// ----------------------------------------------------------------------------
+
+function detectFlags(views: CampaignView[], matureEnd: string, windowDays: number, globalPno: number, id: (p: string) => string): PatternFlag[] {
+  const out: PatternFlag[] = [];
+  // ---- zero-sales streak -----------------------------------------------------------------
+  interface Streak { v: CampaignView; len: number; clicks: number; cost: number; p0: number; prob: number; from: string }
+  const streaks: Streak[] = [];
+  const eligible: CampaignView[] = [];
+  for (const v of views) {
+    if (v.valuePoor) continue;
+    const mature = v.daily.filter((d) => d.date <= matureEnd && (d.cost > 0 || d.clicks > 0));
+    if (mature.length < 21) continue;
+    let k = mature.length - 1;
+    let clicks = 0;
+    let cost = 0;
+    while (k >= 0 && mature[k].value <= 0 && mature[k].clicks > 0) {
+      clicks += mature[k].clicks;
+      cost += mature[k].cost;
+      k--;
+    }
+    const len = mature.length - 1 - k;
+    const prior = mature.slice(Math.max(0, k - 27), k + 1).filter((d) => d.clicks > 0);
+    if (prior.length < 14) continue;
+    const p0 = prior.filter((d) => d.value > 0).length / prior.length;
+    if (p0 < 0.5) continue;
+    eligible.push(v);
+    if (len >= 3 && clicks >= 30) streaks.push({ v, len, clicks, cost, p0, prob: Math.pow(1 - p0, len), from: mature[k + 1].date });
+  }
+  for (const s of streaks) {
+    if (s.prob > 0.005) continue;
+    const others = streaks.filter((o) => o.v.campaign !== s.v.campaign && o.prob <= 0.05).length;
+    const wide = eligible.length >= 2 && streaks.filter((o) => o.prob <= 0.05).length >= Math.max(2, Math.ceil(0.5 * eligible.length));
+    out.push({
+      id: id('pat'), kind: 'zeroStreak', campaign: s.v.campaign, tier: 'now',
+      title: `${shortName(s.v.campaign)}: no sales for ${s.len} days in a row${wide ? ' — and the same on other campaigns' : ''}`,
+      plain: `Since ${s.from} the campaign got ${fmtInt(s.clicks)} clicks and ${fmtInt(s.cost)} CZK of spend but not a single sale, although in the 4 weeks before it had sales on ${Math.round(s.p0 * 100)}% of days. By chance this would happen less than once in ${fmtInt(1 / Math.max(s.prob, 1e-6))} such runs.${wide ? ' When most campaigns stop converting together, it is almost always tracking, the checkout or the site, not the ads.' : ''}`,
+      numbers: [`Zero-sales run: ${s.from} → ${matureEnd} (${s.len} days) · ${others} other campaign(s) in a similar run`],
+      doThis: 'Check the checkout and the purchase tag first (GA4 / Google Ads conversion status, a test order), then stock, feed disapprovals, landing-page errors. If the site is fine, pause only this campaign\'s spend until you know.',
+      rule: 'Re-open the data after the fix; conversions can be back-filled, so do not judge these days later without checking the conversion-time vs click-time setting.',
+      impact: s.cost
+    });
+  }
+  // ---- spend spikes -----------------------------------------------------------------------
+  for (const v of views) {
+    const mature = v.daily.filter((d) => d.date <= matureEnd);
+    const recent = mature.filter((d) => d.date > addDays(matureEnd, -30));
+    const spikes: DayAgg[] = [];
+    for (const d of recent) {
+      if (v.clusters.some((c) => c.start <= d.date && c.start >= addDays(d.date, -14))) continue; // explained by a logged change
+      const prev = mature.filter((x) => x.date < d.date && x.date >= addDays(d.date, -14) && x.cost > 0).map((x) => x.cost);
+      if (prev.length < 7) continue;
+      const med = medianOf(prev);
+      if (d.cost >= 2.5 * med && d.cost > 0 && (d.value <= 0 || d.cost / d.value > 2 * v.target)) spikes.push(d);
+    }
+    // three or more spike days in a row are a new level, not a spike
+    const isolated = spikes.filter((d) => {
+      const near = spikes.filter((o) => Math.abs(daysBetween(o.date, d.date)) <= 1).length;
+      return near < 3;
+    });
+    spikes.length = 0;
+    spikes.push(...isolated);
+    if (spikes.length > 0 && !v.valuePoor) {
+      const extra = sumOf(spikes.map((d) => d.cost));
+      out.push({
+        id: id('pat'), kind: 'spendSpike', campaign: v.campaign, tier: 'info',
+        title: `${shortName(v.campaign)}: ${spikes.length} day(s) of unusually high spend without the sales`,
+        plain: `Spend jumped to at least 2.5× its usual level on ${spikes.map((d) => d.date).join(', ')} while PNO on those days was above twice the target. Together ${fmtInt(extra)} CZK.`,
+        numbers: spikes.slice(0, 4).map((d) => `${d.date}: cost ${fmtInt(d.cost)}, sales ${fmtInt(d.value)}`),
+        doThis: 'Open the day in the change history and the auction insights: a budget or bid edit, a feed/asset change or a new query expansion usually explains it.',
+        rule: 'If it repeats, add a daily budget alert / automated rule at 2× the normal daily spend.',
+        impact: extra
+      });
+    }
+  }
+  // ---- weekday rhythm (account) -------------------------------------------------------------
+  const scored = views.filter((v) => !v.valuePoor);
+  const last: Record<number, { cost: number; value: number; n: number }> = {};
+  for (let i = 0; i < 7; i++) last[i] = { cost: 0, value: 0, n: 0 };
+  const from = addDays(matureEnd, -(Math.max(8, Math.min(12, Math.floor(windowDays / 7) * 2)) * 7 - 1));
+  const dayTot = new Map<string, { cost: number; value: number }>();
+  for (const v of scored) {
+    for (const d of v.daily) {
+      if (d.date < from || d.date > matureEnd) continue;
+      const t = dayTot.get(d.date) ?? { cost: 0, value: 0 };
+      t.cost += d.cost;
+      t.value += d.value;
+      dayTot.set(d.date, t);
+    }
+  }
+  dayTot.forEach((t, date) => {
+    const dow = new Date(date + 'T00:00:00Z').getUTCDay();
+    last[dow].cost += t.cost;
+    last[dow].value += t.value;
+    last[dow].n++;
+  });
+  const names = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const rows = Object.keys(last).map((k) => ({ dow: Number(k), ...last[Number(k)] })).filter((r) => r.n >= 6 && r.value > 0);
+  if (rows.length === 7) {
+    const tot = sumOf(rows.map((r) => r.cost));
+    const tv = sumOf(rows.map((r) => r.value));
+    const avgV = rows.map((r) => r.value / r.n);
+    const ratio = Math.max(...avgV) / Math.min(...avgV);
+    const pnos = rows.map((r) => ({ name: names[r.dow], pno: r.cost / r.value, share: r.cost / tot }));
+    const bestD = pnos.reduce((m, r) => (r.pno < m.pno ? r : m), pnos[0]);
+    const worstD = pnos.reduce((m, r) => (r.pno > m.pno ? r : m), pnos[0]);
+    // is the weekday spread more than chance? shuffle the day totals across weekday labels
+    const vals: number[] = [];
+    const labs: number[] = [];
+    dayTot.forEach((t, date) => { vals.push(t.value); labs.push(new Date(date + 'T00:00:00Z').getUTCDay()); });
+    const spreadOf = (lab: number[]): number => {
+      const s = new Array(7).fill(0);
+      const c = new Array(7).fill(0);
+      vals.forEach((x, i) => { s[lab[i]] += x; c[lab[i]]++; });
+      const m = s.map((x, i) => (c[i] > 0 ? x / c[i] : 0)).filter((x) => x > 0);
+      return m.length === 7 ? Math.max(...m) / Math.min(...m) : 1;
+    };
+    const obs = spreadOf(labs);
+    const rngW = mulberry32(5150);
+    let ge = 0;
+    for (let b = 0; b < 300; b++) {
+      const sh = labs.slice();
+      for (let i = sh.length - 1; i > 0; i--) {
+        const j = Math.floor(rngW() * (i + 1));
+        const tmp = sh[i];
+        sh[i] = sh[j];
+        sh[j] = tmp;
+      }
+      if (spreadOf(sh) >= obs) ge++;
+    }
+    const weekdayP = (1 + ge) / 301;
+    if (weekdayP <= 0.02 && (ratio >= 1.6 || worstD.pno > 1.5 * bestD.pno)) {
+      out.push({
+        id: id('pat'), kind: 'weekday', campaign: null, tier: 'info',
+        title: `Weekday rhythm: ${names[rows[avgV.indexOf(Math.max(...avgV))].dow]} is the strongest day, ${names[rows[avgV.indexOf(Math.min(...avgV))].dow]} the weakest`,
+        plain: `Sales per day differ ${ratio.toFixed(1)}× between the best and the worst weekday (PNO ${fmtPno(bestD.pno, 1)} on ${bestD.name} vs ${fmtPno(worstD.pno, 1)} on ${worstD.name}; account ${fmtPno(tot / tv, 1)}). Judge any change over whole weeks, never over a few days.`,
+        numbers: pnos.map((r) => `${r.name}: PNO ${fmtPno(r.pno, 1)} · ${Math.round(r.share * 100)}% of spend`),
+        doThis: worstD.pno > 1.5 * bestD.pno && worstD.pno > globalPno ? `Test an ad schedule: lower bids (or budget) on ${worstD.name}, keep or raise them on ${bestD.name}.` : 'No schedule change needed; just read results in full weeks.',
+        rule: 'Run the schedule as a 50/50 experiment for at least 3 weeks before keeping it.',
+        impact: 0
+      });
+    }
+  }
+  return out;
+}
+
+// ----------------------------------------------------------------------------
+// Response curve (stable periods → sales as a power of spend)
+// ----------------------------------------------------------------------------
+
+function fitResponse(v: CampaignView): ResponseCurve | null {
+  if (v.valuePoor) return null;
+  const pts: ResponsePoint[] = v.regimes
+    .filter((r) => r.evaluable && r.days.length >= 5 && r.stats.cpd > 0 && r.stats.vpd > 0)
+    .map((r) => ({ label: `${r.start} → ${r.end}`, cost: r.stats.cpd, value: r.stats.vpd, days: r.days.length, current: false }));
+  if (pts.length < 4) return null;
+  const minC = Math.min(...pts.map((p) => p.cost));
+  const maxC = Math.max(...pts.map((p) => p.cost));
+  const spread = maxC / minC;
+  if (spread < 1.3) return null;
+  const w = pts.map((p) => p.days);
+  const W = sumOf(w);
+  const xs = pts.map((p) => Math.log(p.cost));
+  const ys = pts.map((p) => Math.log(p.value));
+  const mx = sumOf(xs.map((x, i) => x * w[i])) / W;
+  const my = sumOf(ys.map((y, i) => y * w[i])) / W;
+  const sxx = sumOf(xs.map((x, i) => w[i] * (x - mx) * (x - mx)));
+  const sxy = sumOf(xs.map((x, i) => w[i] * (x - mx) * (ys[i] - my)));
+  const syy = sumOf(ys.map((y, i) => w[i] * (y - my) * (y - my)));
+  if (sxx <= 0) return null;
+  const bRaw = sxy / sxx;
+  const b = Math.max(0, Math.min(1.5, bRaw));
+  const a = my - b * mx;
+  const r2 = syy > 0 ? (sxy * sxy) / (sxx * syy) : 0;
+  const last = pts[pts.length - 1];
+  last.current = true;
+  const roasNow = last.value / last.cost;
+  const mroas = b * roasNow;
+  const breakEven = 1 / v.target;
+  const optimalCost = b > 0.05 && b < 0.98 ? Math.pow(Math.exp(a) * b * v.target, 1 / (1 - b)) : null;
+  const confidence: Confidence = pts.length >= 6 && r2 >= 0.6 && spread >= 1.6 ? 'medium' : 'low';
+  const note = r2 < 0.3
+    ? 'Spend and sales are not clearly related across these periods — treat the curve as unusable.'
+    : b >= 1
+    ? 'Sales grew at least in proportion to spend across the periods — no saturation visible.'
+    : `Each +10% of spend brought about +${(b * 10).toFixed(1)}% of sales across the periods.`;
+  return { n: pts.length, b, a, r2, points: pts, spread, currentCost: last.cost, currentValue: last.value, mroas, breakEven, optimalCost, confidence, note };
+}
+
+function buildPatterns(views: CampaignView[], matureEnd: string, windowDays: number, globalPno: number, haveActions: boolean, id: (p: string) => string): PatternsResult {
+  const shifts = scanShifts(views, matureEnd, haveActions);
+  const market = scanAccount(views, matureEnd);
+  const flags = detectFlags(views, matureEnd, windowDays, globalPno, id);
+  return { shifts, market, flags };
+}
+
+/** Plan items derived from patterns (kept conservative: only what the evidence supports). */
+function patternFindings(P: PatternsResult, views: CampaignView[], id: (p: string) => string): Finding[] {
+  const out: Finding[] = [];
+  P.flags.forEach((f) => out.push({ id: f.id, tier: f.tier, campaign: f.campaign, title: f.title, plain: f.plain, numbers: f.numbers, doThis: f.doThis, rule: f.rule, confidence: f.tier === 'now' ? 'high' : null, impact: f.impact }));
+  P.shifts.forEach((s) => {
+    const v = views.find((x) => x.campaign === s.campaign);
+    if (!v) return;
+    const maxZ = Math.max(...s.series.map((x) => x.z));
+    if (s.direction === 'down' && s.explainedBy === null && s.controlVerdict === 'campaign' && (s.series.length >= 2 || s.series.some((x) => x.key === 'value')) && s.ongoing && s.impactPerDay < 0 && maxZ >= 12 && -s.impactPerDay * 28 >= 1000) {
+      out.push({
+        id: id('pat'), tier: 'week', campaign: s.campaign,
+        title: `${shortName(s.campaign)}: unexplained drop from ${s.day} — ${s.name.toLowerCase()}`,
+        plain: `Sales fell from about ${fmtInt(s.valueBefore)} to ${fmtInt(s.valueAfter)} CZK per day (${fmtInt(-s.impactPerDay)} CZK/day) and have stayed there. Nothing was changed in this campaign, and comparable campaigns did not drop like this.`,
+        numbers: [s.controlText, ...s.series.map((x) => `${x.label}: ${x.before.toFixed(x.key === 'cpc' ? 2 : 0)} → ${x.after.toFixed(x.key === 'cpc' ? 2 : 0)} (${fmtRatio(x.ratio)}; ${x.z.toFixed(1)}× the series' normal noise)`), ...(s.drivers ? ['Why: ' + s.drivers.why] : [])],
+        doThis: 'Look outside the campaign settings first: disapproved products / feed errors, landing-page or stock problems, a competitor entering the auctions, a seasonal peak that ended, a tracking change on that day.',
+        rule: 'If nothing external explains it within a week and the level does not recover, treat it as the new baseline and re-set the target / budget to it.',
+        confidence: 'medium', impact: -s.impactPerDay * 28
+      });
+    }
+  });
+  P.market.filter((m) => m.direction === 'down' && m.wide).slice(0, 2).forEach((m) => out.push({
+    id: id('pat'), tier: 'info', campaign: null,
+    title: `${m.day}: ${m.campaigns.length} of ${m.total} campaigns dropped together`,
+    plain: m.text, numbers: [m.series.map((x) => `${x.label}: ${x.before.toFixed(x.key === 'cpc' ? 2 : 0)} → ${x.after.toFixed(x.key === 'cpc' ? 2 : 0)} (${fmtRatio(x.ratio)})`).join(' · '), m.campaigns.map(shortName).join(' · ')],
+    doThis: 'Do not blame the individual campaign settings for this period; check account-wide causes first.', rule: '', confidence: null, impact: 0
+  }));
+  views.forEach((v) => {
+    const c = v.curve;
+    if (c && c.confidence === 'medium' && c.optimalCost !== null && c.mroas < c.breakEven * 0.85 && c.optimalCost < c.currentCost * 0.85) {
+      out.push({
+        id: id('pat'), tier: 'week', campaign: v.campaign,
+        title: `${shortName(v.campaign)}: the last CZK of spend does not pay — saturation`,
+        plain: `Across ${c.n} stable periods, sales grew only about ${(c.b * 10).toFixed(1)}% for every +10% of spend (elasticity ${c.b.toFixed(2)}). At today's ${fmtInt(c.currentCost)} CZK/day the marginal ROAS is about ${c.mroas.toFixed(2)}, below the break-even ${c.breakEven.toFixed(2)}.`,
+        numbers: [`Fitted spend where marginal ROAS = break-even: about ${fmtInt(c.optimalCost)} CZK/day (now ${fmtInt(c.currentCost)})`, `Fit: ${c.n} periods, R² ${c.r2.toFixed(2)}, spend range ×${c.spread.toFixed(1)}`],
+        doThis: `Trim the budget step by step toward ${fmtInt(c.optimalCost)} CZK/day (≤ 20 % per step), reading each step over 7–14 days.`,
+        rule: 'Indicative: the periods differ in season and set-up, not only in spend. Stop trimming when sales fall faster than spend.',
+        confidence: 'low', impact: Math.max(0, (c.currentCost - c.optimalCost) * (1 - c.mroas / c.breakEven)) * 28 * 0.2
+      });
+    }
+  });
+  return out;
+}
+// ============================================================================
 // ENGINE · PART D — scorecard, account view, findings (the action plan)
 // ============================================================================
 
@@ -2167,6 +2843,7 @@ interface CampaignView {
   lostRankW: number | null;
   lostBudgetW: number | null;
   cpa: number | null; // cost per purchase (per conversion without file 4) over the window
+  curve: ResponseCurve | null;
   aov: number | null; // value per order over mature days (purchases if known)
   activeRecently: boolean;
   daily: DayAgg[];
@@ -2235,6 +2912,7 @@ interface Analysis {
   weekly: WeeklyRow[];
   segEnabled: boolean;
   segments: SegmentRollup[];
+  patterns: PatternsResult;
   findings: Finding[];
   bundles: BundleDay[];
   dayChanges: DayChange[];
@@ -2365,6 +3043,7 @@ function analyze(inputs: Inputs, params: Params): Analysis {
       lostRankW: dsW && dsW.is !== null ? dsW.lostRank : win.lostRank,
       lostBudgetW: dsW && dsW.is !== null ? dsW.lostBudget : win.lostBudget,
       cpa: ordersW > 0 ? win.cost / ordersW : null,
+      curve: null,
       activeRecently: daily.some((d) => d.date > addDays(maxDay, -3) && d.cost > 0),
       daily, clusters, regimes, transitions, win, all,
       latest: { n: lagDays.length, cost: sumOf(lagDays.map((d) => d.cost)), value: sumOf(lagDays.map((d) => d.value)) },
@@ -2429,12 +3108,23 @@ function analyze(inputs: Inputs, params: Params): Analysis {
   });
   bundles.sort((a, b) => (a.day < b.day ? 1 : -1));
 
+  views.forEach((v) => { v.curve = fitResponse(v); });
+  let pseq = 0;
+  const pid = (p: string) => `${p}-p${++pseq}`;
+  const patterns = buildPatterns(views, matureEnd, params.windowDays, params.target, inputs.actions !== null, pid);
   const findings = buildFindings(views, events, dayChanges, bundles, params, maxDay, inputs.actions !== null, segCfg);
+  {
+    const segOf2 = new Map(views.map((v) => [v.campaign, v.segment] as [string, SegKey]));
+    const extra = patternFindings(patterns, views, pid);
+    extra.forEach((f) => { if (f.campaign) f.segment = segOf2.get(f.campaign); });
+    findings.push(...extra);
+    findings.sort((a, b) => TIER_ORDER.indexOf(a.tier) - TIER_ORDER.indexOf(b.tier) || b.impact - a.impact);
+  }
   const segments = segCfg ? buildSegmentRollups(views, segCfg, params.target) : [];
 
   return {
     params, minDay, maxDay, matureEnd, windowStart, haveActions: inputs.actions !== null, campaigns: views, account, weekly,
-    segEnabled: segCfg !== null, segments,
+    segEnabled: segCfg !== null, segments, patterns,
     findings, bundles, dayChanges, warnings
   };
 }
@@ -4101,6 +4791,214 @@ function DriversView({ A }: { A: Analysis }) {
   );
 }
 
+
+// ----------------------------------------------------------------------------
+// Patterns — shifts, account events, detectors, response curves
+// ----------------------------------------------------------------------------
+
+const CONTROL_META: Record<ControlVerdict, { label: string; color: string }> = {
+  campaign: { label: 'this campaign only', color: COLORS.coral },
+  market: { label: 'moved with the others', color: COLORS.blue },
+  inconclusive: { label: 'not clearly different', color: COLORS.textSecondary },
+  none: { label: 'no comparison possible', color: COLORS.textMuted }
+};
+
+function fmtShiftNum(key: SeriesKey, x: number): string {
+  return key === 'cpc' ? x.toFixed(2) : fmtInt(x);
+}
+
+function ResponseChart({ view }: { view: CampaignView }) {
+  const c = view.curve;
+  if (!c) return null;
+  const W = 640;
+  const H = 300;
+  const padL = 64;
+  const padR = 16;
+  const padT = 14;
+  const padB = 36;
+  const xMax = Math.max(...c.points.map((p) => p.cost), c.optimalCost ?? 0) * 1.15;
+  const yMax = Math.max(...c.points.map((p) => p.value), c.currentCost / view.target) * 1.15;
+  const x = (v: number) => padL + (v / xMax) * (W - padL - padR);
+  const y = (v: number) => padT + (1 - v / yMax) * (H - padT - padB);
+  const minC = Math.min(...c.points.map((p) => p.cost)) * 0.7;
+  const curve: string[] = [];
+  for (let i = 0; i <= 50; i++) {
+    const cost = minC + ((xMax - minC) * i) / 50;
+    const val = Math.exp(c.a) * Math.pow(cost, c.b);
+    if (val <= yMax) curve.push(`${curve.length === 0 ? 'M' : 'L'}${x(cost).toFixed(1)},${y(val).toFixed(1)}`);
+  }
+  return (
+    <svg viewBox={`0 0 ${W} ${H}`} style={{ width: '100%', maxWidth: 720, height: 'auto', display: 'block' }} role="img" aria-label="Sales per day against cost per day across stable periods">
+      {[0, 0.5, 1].map((f) => (
+        <g key={f}>
+          <line x1={padL} x2={W - padR} y1={y(yMax * f)} y2={y(yMax * f)} stroke={COLORS.border} strokeWidth={1} />
+          <text x={padL - 6} y={y(yMax * f) + 4} fill={COLORS.textMuted} fontSize={10} textAnchor="end" fontFamily={FONT_MONO}>{fmtInt(yMax * f)}</text>
+          <text x={x(xMax * f)} y={H - 18} fill={COLORS.textMuted} fontSize={10} textAnchor="middle" fontFamily={FONT_MONO}>{fmtInt(xMax * f)}</text>
+        </g>
+      ))}
+      <line x1={x(0)} y1={y(0)} x2={x(xMax)} y2={y(Math.min(yMax, xMax / view.target))} stroke={COLORS.teal} strokeWidth={1.2} strokeDasharray="4 3" />
+      <text x={W - padR - 4} y={padT + 12} fill={COLORS.teal} fontSize={10} textAnchor="end" fontFamily={FONT_MONO}>on target (PNO {Math.round(view.target * 100)}%) = on or above this line</text>
+      {c.optimalCost !== null && c.optimalCost < xMax && (
+        <g>
+          <line x1={x(c.optimalCost)} x2={x(c.optimalCost)} y1={padT} y2={H - padB} stroke={COLORS.amber} strokeDasharray="3 3" strokeWidth={1} />
+          <text x={x(c.optimalCost) + 4} y={padT + 26} fill={COLORS.amber} fontSize={10} fontFamily={FONT_MONO}>fitted optimum {fmtInt(c.optimalCost)}</text>
+        </g>
+      )}
+      <path d={curve.join(' ')} fill="none" stroke={COLORS.amber} strokeWidth={1.8} />
+      {c.points.map((p, i) => (
+        <circle key={i} cx={x(p.cost)} cy={y(p.value)} r={p.current ? 6 : 4 + Math.min(3, p.days / 10)} fill={p.current ? COLORS.coral : COLORS.bgPanelRaised} stroke={p.current ? COLORS.coral : COLORS.textSecondary} strokeWidth={1.5}>
+          <title>{`${p.label}: cost ${fmtInt(p.cost)}/day, sales ${fmtInt(p.value)}/day (${p.days} days)`}</title>
+        </circle>
+      ))}
+      <text x={(padL + W - padR) / 2} y={H - 2} fill={COLORS.textMuted} fontSize={10} textAnchor="middle" fontFamily={FONT_MONO}>cost per day →</text>
+      <text x={12} y={(padT + H - padB) / 2} fill={COLORS.textMuted} fontSize={10} textAnchor="middle" fontFamily={FONT_MONO} transform={`rotate(-90 12 ${(padT + H - padB) / 2})`}>sales per day</text>
+    </svg>
+  );
+}
+
+function PatternsView({ A }: { A: Analysis }) {
+  const P = A.patterns;
+  const [onlyUnexplained, setOnlyUnexplained] = useState(false);
+  const [sel, setSel] = useState<string>(A.campaigns.find((v) => v.curve)?.campaign ?? A.campaigns[0]?.campaign ?? '');
+  const view = A.campaigns.find((v) => v.campaign === sel) ?? A.campaigns[0];
+  const segOf = new Map(A.campaigns.map((v) => [v.campaign, v.segment] as [string, SegKey]));
+  const shifts = P.shifts.filter((s) => !onlyUnexplained || s.explainedBy === null);
+  const selStyle: CSSProperties = { fontFamily: FONT_MONO, fontSize: 12, padding: '8px 10px', backgroundColor: COLORS.bgPanel, color: COLORS.textPrimary, border: `1px solid ${COLORS.border}`, borderRadius: 3 };
+  const mono: CSSProperties = { fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.65 };
+  const c = view?.curve ?? null;
+
+  return (
+    <div style={{ display: 'grid', gap: 28 }}>
+      <div style={{ ...panel, ...mono }}>
+        <div style={{ ...labelStyle, marginBottom: 6 }}>How shifts are found</div>
+        A shift is a day where a campaign's clicks, click price or sales moved to a new level and stayed there — much more than that series' normal day-to-day noise
+        (squared z ≥ {SCAN_LAMBDA}, i.e. ≥ 10× the noise; sales are tested on weekly totals). Each shift is joined to the change history and compared with campaigns that were left alone.
+        Steady, high-volume campaigns show smaller shifts; low-volume or lumpy ones (a few orders a week) only show very large ones. This is observational — "this campaign only" means
+        comparable campaigns did not move, not that the cause is known.
+      </div>
+
+      <section>
+        <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 10 }}>Account-level events</div>
+        {P.market.length === 0 ? (
+          <div style={{ ...panel, ...mono }}>No clear shift in the account total (all value-bearing campaigns summed).</div>
+        ) : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            {P.market.map((m) => (
+              <div key={m.day + m.direction} style={{ ...panel, ...mono, borderLeft: `3px solid ${m.wide ? COLORS.blue : COLORS.border}` }}>
+                <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+                  <span style={{ color: COLORS.textPrimary }}>{m.day}</span>
+                  <Chip color={m.direction === 'down' ? COLORS.coral : COLORS.green}>{m.direction === 'down' ? 'down' : 'up'}</Chip>
+                  <Chip color={m.wide ? COLORS.blue : COLORS.textSecondary}>{m.wide ? `wide: ${m.campaigns.length} of ${m.total} campaigns` : `concentrated: ${m.campaigns.length} of ${m.total}`}</Chip>
+                  {m.series.map((x) => <Chip key={x.key} color={COLORS.textSecondary} dim={COLORS.border}>{x.label} {fmtShiftNum(x.key, x.before)} → {fmtShiftNum(x.key, x.after)} ({fmtRatio(x.ratio)})</Chip>)}
+                </div>
+                <div>{m.text}</div>
+                {m.campaigns.length > 0 && <div style={{ color: COLORS.textMuted, marginTop: 4 }}>{m.campaigns.map(shortName).join(' · ')}</div>}
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
+      {P.flags.length > 0 && (
+        <section>
+          <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 10 }}>Detectors</div>
+          <div style={{ display: 'grid', gap: 10 }}>
+            {P.flags.map((f) => (
+              <div key={f.id} style={{ ...panel, ...mono, borderLeft: `3px solid ${f.tier === 'now' ? COLORS.coral : COLORS.border}` }}>
+                <div style={{ color: COLORS.textPrimary, marginBottom: 4 }}>{f.title}</div>
+                <div>{f.plain}</div>
+                {f.numbers.length > 0 && <ul style={{ margin: '6px 0 0 18px', padding: 0, color: COLORS.textMuted }}>{f.numbers.map((n, i) => <li key={i}>{n}</li>)}</ul>}
+                <div style={{ marginTop: 6, color: COLORS.textPrimary }}>{f.doThis}</div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      <section>
+        <div style={{ display: 'flex', gap: 14, alignItems: 'baseline', flexWrap: 'wrap', marginBottom: 10 }}>
+          <span style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary }}>Shifts in single campaigns ({shifts.length})</span>
+          <label style={{ ...mono, cursor: 'pointer' }}>
+            <input type="checkbox" aria-label="Only shifts with no logged change" checked={onlyUnexplained} onChange={(e) => setOnlyUnexplained(e.target.checked)} /> only shifts with no logged change
+          </label>
+        </div>
+        {shifts.length === 0 ? (
+          <div style={{ ...panel, ...mono }}>{onlyUnexplained ? 'Every detected shift follows a change that is in the change history.' : 'No campaign shows a clear shift in clicks, click price or sales.'}</div>
+        ) : (
+          <div style={{ display: 'grid', gap: 10 }}>
+            {shifts.map((s) => {
+              const cm = CONTROL_META[s.controlVerdict];
+              const sg = segOf.get(s.campaign);
+              return (
+                <div key={s.campaign + s.day} style={{ ...panel, ...mono, borderLeft: `3px solid ${s.explainedBy ? COLORS.border : COLORS.amber}` }}>
+                  <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 4 }}>
+                    <span style={{ color: COLORS.textPrimary }}>{s.day}</span>
+                    <span style={{ color: COLORS.textPrimary }}>{shortName(s.campaign)}</span>
+                    {A.segEnabled && sg && sg !== 'NONE' && <Chip color={SEG_COLOR[sg]}>{sg}</Chip>}
+                    <Chip color={s.direction === 'down' ? COLORS.coral : s.direction === 'up' ? COLORS.green : COLORS.textSecondary}>{s.name}</Chip>
+                    {s.ongoing && <Chip color={COLORS.textSecondary} dim={COLORS.border}>still at the new level</Chip>}
+                  </div>
+                  <div style={{ marginBottom: 4 }}>
+                    {s.series.map((x) => `${x.label}: ${fmtShiftNum(x.key, x.before)} → ${fmtShiftNum(x.key, x.after)} (${fmtRatio(x.ratio)}, ${x.z.toFixed(0)}× normal noise)`).join(' · ')}
+                    {' · '}sales {fmtInt(s.valueBefore)} → {fmtInt(s.valueAfter)} per day (14-day windows)
+                  </div>
+                  <div style={{ color: s.explainedBy ? COLORS.textSecondary : COLORS.amber }}>{s.ledgerText}</div>
+                  <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 4 }}>
+                    <Chip color={cm.color}>{cm.label}</Chip>
+                    <span>{s.controlText}</span>
+                  </div>
+                  {s.drivers && <div style={{ color: COLORS.textMuted, marginTop: 4 }}>Why: {s.drivers.why}</div>}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      <section>
+        <div style={{ fontFamily: FONT_DISPLAY, fontSize: 22, color: COLORS.textPrimary, marginBottom: 10 }}>Response curve — what extra spend returned</div>
+        <div style={{ ...mono, marginBottom: 10, maxWidth: 860 }}>
+          Each dot is one stable period of the campaign (cost and sales per day). The line is a fitted power curve: sales = a × cost^b. If b is well below 1, the next CZK of spend returns less than the average CZK.
+          Periods also differ in season and set-up, so treat it as indicative; a curve with a low R² is not usable.
+        </div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 12 }}>
+          <select aria-label="Curve campaign" value={view?.campaign ?? ''} onChange={(e) => setSel(e.target.value)} style={selStyle}>
+            {A.campaigns.map((v) => <option key={v.campaign} value={v.campaign}>{shortName(v.campaign)}{v.curve ? '' : ' — no curve'}</option>)}
+          </select>
+        </div>
+        {!c && (
+          <div style={{ ...panel, ...mono }}>
+            Not enough variety to fit a curve: it needs at least 4 stable periods of 5+ days with a spend spread of at least ×1.3, and value-bearing conversions.
+          </div>
+        )}
+        {c && view && (
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(340px, 1fr))', gap: 20, alignItems: 'start' }}>
+            <div style={panel}><ResponseChart view={view} /></div>
+            <div style={{ ...panel, ...mono }}>
+              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                {confChip(c.confidence)}
+                <Chip color={COLORS.textSecondary} dim={COLORS.border}>{c.n} periods · R² {c.r2.toFixed(2)} · spend range ×{c.spread.toFixed(1)}</Chip>
+              </div>
+              <div style={{ color: COLORS.textPrimary, marginBottom: 6 }}>Elasticity b = {c.b.toFixed(2)}. {c.note}</div>
+              <table style={{ borderCollapse: 'collapse', width: '100%' }}>
+                <tbody>
+                  <tr><td style={{ ...td, textAlign: 'left' }}>Current period</td><td style={td}>{fmtInt(c.currentCost)} cost · {fmtInt(c.currentValue)} sales per day</td></tr>
+                  <tr><td style={{ ...td, textAlign: 'left' }}>Marginal ROAS now</td><td style={{ ...td, color: c.mroas >= c.breakEven ? COLORS.green : COLORS.coral }}>{c.mroas.toFixed(2)} (average {(c.currentValue / c.currentCost).toFixed(2)})</td></tr>
+                  <tr><td style={{ ...td, textAlign: 'left' }}>Break-even ROAS</td><td style={td}>{c.breakEven.toFixed(2)} (PNO {Math.round(view.target * 1000) / 10}%)</td></tr>
+                  <tr><td style={{ ...td, textAlign: 'left' }}>Spend where marginal = break-even</td><td style={td}>{c.optimalCost !== null ? fmtInt(c.optimalCost) + ' per day' : 'not reached in range'}</td></tr>
+                </tbody>
+              </table>
+              <div style={{ marginTop: 8, color: COLORS.textMuted }}>
+                {c.points.map((p) => `${p.label}: ${fmtInt(p.cost)} → ${fmtInt(p.value)}${p.current ? ' (latest)' : ''}`).join(' · ')}
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}
+
 // ----------------------------------------------------------------------------
 // Change ledger
 // ----------------------------------------------------------------------------
@@ -4163,7 +5061,7 @@ function LedgerView({ A }: { A: Analysis }) {
 // Page
 // ----------------------------------------------------------------------------
 
-type TabKey = 'plan' | 'score' | 'regimes' | 'drivers' | 'ledger';
+type TabKey = 'plan' | 'score' | 'regimes' | 'drivers' | 'patterns' | 'ledger';
 
 function suggestedRange(): string {
   const to = new Date();
@@ -4303,6 +5201,7 @@ export default function HistoryAuditorPage() {
     { key: 'score', label: 'Scorecard' },
     { key: 'regimes', label: 'Periods & change impact' },
     { key: 'drivers', label: 'Drivers (why)' },
+    { key: 'patterns', label: 'Patterns & curves' },
     { key: 'ledger', label: 'Change ledger' }
   ];
 
@@ -4474,6 +5373,7 @@ export default function HistoryAuditorPage() {
             {tab === 'score' && <Scorecard A={A} target={target} />}
             {tab === 'regimes' && <RegimesView A={A} />}
             {tab === 'drivers' && <DriversView A={A} />}
+            {tab === 'patterns' && <PatternsView A={A} />}
             {tab === 'ledger' && <LedgerView A={A} />}
 
             <div style={{ marginTop: 32, fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7, maxWidth: 820 }}>
