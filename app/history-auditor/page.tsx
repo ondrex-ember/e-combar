@@ -31,7 +31,7 @@
  * ----------------------------------------------------------------------------
  */
 
-import { useMemo, useRef, useState, useCallback, type CSSProperties, type ReactNode } from 'react';
+import { useMemo, useRef, useState, useCallback, useEffect, type CSSProperties, type ReactNode } from 'react';
 
 // ============================================================================
 // ENGINE · PART A — generic helpers, file decoding, CSV/TSV parsing, sniffing
@@ -41,6 +41,8 @@ const DEFAULT_TARGET_PNO = 0.3; // PNO (cost / conv. value) ≤ 30 %  ⇔  ROAS 
 const DEFAULT_LAG_DAYS = 3; // last N days are "immature" (conversion lag, IS reporting lag)
 const DEFAULT_WINDOW_DAYS = 28;
 const BOOT_N = 1500;
+const P_ACT = 0.005; // a roll-back / stop-loss needs the latest period to be this unusual versus the campaign's own history
+const MIN_EXPECTED_ORDERS = 6; // below this many orders-at-target a PNO read is noise-dominated
 
 // ---------- small numeric helpers -------------------------------------------
 
@@ -868,6 +870,52 @@ interface Stats {
   topDayShare: number | null; // biggest single day's share of value (lumpiness)
 }
 
+/** Orders that this much spend would be expected to bring at exactly the target PNO (cost ÷ (target × AOV)). */
+function expectedOrders(cost: number, aov: number | null, t: number): number | null {
+  return aov !== null && aov > 0 && t > 0 ? cost / (t * aov) : null;
+}
+function lacksEvidence(cost: number, aov: number | null, t: number): boolean {
+  const e = expectedOrders(cost, aov, t);
+  return e !== null && e < MIN_EXPECTED_ORDERS;
+}
+
+/**
+ * One-sided permutation test: is the latest period's excess spend per day (cost − target × value) higher than
+ * the campaign's own history by more than chance? Compared with the pooled history (not the best stretch) to avoid the
+ * winner's curse, and the threshold P_ACT is deliberately strict because many campaigns × windows are scanned.
+ */
+function permP(history: DayAgg[], recent: DayAgg[], t: number, rng: () => number, N = 3000): number | null {
+  if (history.length < 7 || recent.length < 4) return null;
+  const all = history.concat(recent).map((d) => d.cost - t * d.value);
+  const nR = recent.length;
+  const nH = history.length;
+  let sR = 0;
+  for (let i = nH; i < all.length; i++) sR += all[i];
+  let sAll = 0;
+  for (const x of all) sAll += x;
+  const obs = sR / nR - (sAll - sR) / nH;
+  if (obs <= 0) return 1;
+  const buf = all.slice();
+  let ge = 0;
+  for (let it = 0; it < N; it++) {
+    let s = 0;
+    for (let j = 0; j < nR; j++) {
+      const k = j + Math.floor(rng() * (buf.length - j));
+      const tmp = buf[j];
+      buf[j] = buf[k];
+      buf[k] = tmp;
+      s += buf[j];
+    }
+    if (s / nR - (sAll - s) / nH >= obs) ge++;
+  }
+  return (ge + 1) / (N + 1);
+}
+function fmtChance(p: number | null): string {
+  if (p === null) return 'n/a';
+  if (p < 0.001) return 'less than 1 in 1,000';
+  return 'about 1 in ' + Math.max(2, Math.round(1 / p));
+}
+
 function bootPno(days: DayAgg[], rng: () => number): [number, number] | null {
   const n = days.length;
   if (n < 4) return null;
@@ -1171,7 +1219,8 @@ function judgeTransition(
   events: LedgerEvent[],
   valuePoor: boolean,
   t: number,
-  seed: number
+  seed: number,
+  aov: number | null
 ): Transition {
   const be = 1 / t;
   const rng = mulberry32(seed);
@@ -1198,6 +1247,12 @@ function judgeTransition(
   const mk = (verdict: Verdict, confidence: Confidence | null, reason: string): Transition => ({ ...base, verdict, confidence, reason });
 
   if (bs.n < 3) return mk('hold', null, `Only ${bs.n} mature day(s) since the change — too early to judge.`);
+  if (!valuePoor) {
+    const eb = expectedOrders(bs.cost, aov, t);
+    if (eb !== null && eb < MIN_EXPECTED_ORDERS) {
+      return mk('hold', null, `Too early to judge: ${bs.n} mature day(s) with ${fmtInt(bs.cost)} CZK of spend would bring only about ${eb.toFixed(1)} orders even at the target PNO (${MIN_EXPECTED_ORDERS}+ are needed for a reliable read), so the result is dominated by chance.`);
+    }
+  }
 
   if (valuePoor) {
     const ca = as.costPerConv;
@@ -1227,6 +1282,7 @@ function judgeTransition(
     let r = c;
     if (bs.n < 5) r = clampConf(r, kind === 'rev' ? 'medium' : 'low');
     if (as.n < 7) r = clampConf(r, kind === 'rev' ? 'medium' : 'low');
+    if (lacksEvidence(as.cost, aov, t)) r = clampConf(r, 'low');
     return r;
   };
   const ciOk = bs.pnoHi !== null && bs.pnoHi <= t * 2;
@@ -1278,7 +1334,8 @@ function buildTransitions(
   events: LedgerEvent[],
   valuePoor: boolean,
   t: number,
-  seed: number
+  seed: number,
+  aov: number | null
 ): Transition[] {
   const out: Transition[] = [];
   for (let i = 1; i < regimes.length; i++) {
@@ -1294,7 +1351,7 @@ function buildTransitions(
     if (!A) continue;
     const between = clusters.slice(A.clusterIdx + 1, B.clusterIdx + 1);
     if (between.length === 0) continue;
-    out.push(judgeTransition(A, B, between, i === regimes.length - 1, events, valuePoor, t, seed + i * 7919));
+    out.push(judgeTransition(A, B, between, i === regimes.length - 1, events, valuePoor, t, seed + i * 7919, aov));
   }
   // Current evidence beats stale evidence: a "bad" early result whose setting is still in force but has
   // since delivered good results was ramp-up / learning, not a harmful change.
@@ -1320,6 +1377,13 @@ function buildTransitions(
 
 type Tier = 'now' | 'week' | 'wait' | 'reuse' | 'avoid' | 'info';
 
+type StatusKey = 'early' | 'ontrack' | 'watch' | 'worse' | 'stoploss';
+
+interface FindingStatus {
+  key: StatusKey;
+  label: string;
+}
+
 interface Finding {
   id: string;
   tier: Tier;
@@ -1331,6 +1395,7 @@ interface Finding {
   rule: string;
   confidence: Confidence | null;
   impact: number; // CZK, used for ranking inside a tier
+  status?: FindingStatus; // live read of a pending change (hands-off items)
 }
 
 interface CampaignView {
@@ -1341,6 +1406,7 @@ interface CampaignView {
   troasNow: number | null;
   budgetNow: number | null;
   valuePoor: boolean;
+  aov: number | null; // value per order over mature days (purchases if known)
   activeRecently: boolean;
   daily: DayAgg[];
   clusters: Cluster[];
@@ -1491,8 +1557,10 @@ function analyze(inputs: Inputs, params: Params): Analysis {
     const totalConv = sumOf(matureDays.map((d) => d.conv));
     const totalVal = sumOf(matureDays.map((d) => d.value));
     const valuePoor = totalConv >= 50 && totalVal / totalConv < 50;
+    const orders = inputs.actions ? sumOf(matureDays.map((d) => d.purch ?? 0)) : totalConv;
+    const aov = orders > 0 && totalVal > 0 ? totalVal / orders : null;
     const regimes = buildRegimes(campaign, daily, clusters, dayChanges, events, matureEnd, seed);
-    const transitions = buildTransitions(regimes, clusters, events, valuePoor, t, seed * 3);
+    const transitions = buildTransitions(regimes, clusters, events, valuePoor, t, seed * 3, aov);
     const winDays = matureDays.filter((d) => d.date >= windowStart);
     const rng = mulberry32(seed + 5);
     const win = computeStats(winDays, rng);
@@ -1511,7 +1579,7 @@ function analyze(inputs: Inputs, params: Params): Analysis {
       bidType: ci?.bidType ?? null,
       troasNow: (lastLeverTo(events, campaign, 'troas') as number | null | undefined) ?? ci?.troas ?? null,
       budgetNow,
-      valuePoor,
+      valuePoor, aov,
       activeRecently: daily.some((d) => d.date > addDays(maxDay, -3) && d.cost > 0),
       daily, clusters, regimes, transitions, win, all,
       latest: { n: lagDays.length, cost: sumOf(lagDays.map((d) => d.cost)), value: sumOf(lagDays.map((d) => d.value)) },
@@ -1621,7 +1689,26 @@ function buildFindings(
       const earlier = evaluable.filter((r) => r.index < L.index && r.days.length >= 5 && r.stats.pno <= t);
       const G = earlier.length ? earlier.reduce((m, r) => (r.stats.pno < m.stats.pno ? r : m), earlier[0]) : null;
       const bad = L.stats.pno > t * 1.15 && ((L.stats.pnoLo !== null && L.stats.pnoLo > t) || L.stats.pno > t * 1.5);
-      if (G && bad && v.win.pno > t * 1.15 && v.excess > 500 && v.activeRecently) {
+      const histL = v.regimes.filter((r) => r.index < L.index).flatMap((r) => r.days);
+      const pL = permP(histL, L.days, t, mulberry32(4242 + L.index));
+      const thin = lacksEvidence(L.stats.cost, v.aov, t);
+      const unsure = thin || pL === null || pL > P_ACT;
+      if (G && bad && unsure && v.win.pno > t * 1.15 && v.excess > 500 && v.activeRecently && v.freshClusters.length === 0) {
+        const eo = expectedOrders(L.stats.cost, v.aov, t) ?? 0;
+        out.push({
+          id: id('wait'), tier: 'wait', campaign: v.campaign,
+          title: `${cn}: looks bad, but the evidence is too thin to act on`,
+          plain: thin
+            ? `The latest stable period (${L.start} → ${L.end}, ${L.stats.n} days) shows PNO ${fmtPno(L.stats.pno)}, but ${fmtInt(L.stats.cost)} CZK of spend would bring only about ${eo.toFixed(1)} orders even at the target — ${MIN_EXPECTED_ORDERS}+ are needed for a reliable read. With so few orders one big basket more or less flips the result.`
+            : `The latest stable period (${L.start} → ${L.end}, ${L.stats.n} days) shows PNO ${fmtPno(L.stats.pno)} and is worse than the campaign's own history, but not by enough to rule out bad luck (chance of seeing this by luck: ${fmtChance(pL)}). Campaigns with few, large orders have streaks like this and often recover without any change.`,
+          numbers: [periodLine('Latest period:', L), periodLine('Best proven period:', G)],
+          doThis: 'Change nothing yet. Re-export in about 7 days; if the picture is still bad with enough orders the roll-back item will appear.',
+          rule: `Act when the period reaches ~${MIN_EXPECTED_ORDERS} expected orders at target, or immediately if the account owner sees a tracking / stock problem.`,
+          confidence: null, impact: v.excess,
+          status: { key: 'early', label: thin ? `Too early — about ${eo.toFixed(1)} of ${MIN_EXPECTED_ORDERS} orders needed` : `Not conclusive — chance of bad luck ${fmtChance(pL)}` }
+        });
+      }
+      if (G && bad && !unsure && v.win.pno > t * 1.15 && v.excess > 500 && v.activeRecently) {
         const fresh = v.freshClusters.length > 0;
         const parts: string[] = [];
         const budgetCur = v.budgetNow;
@@ -1650,6 +1737,7 @@ function buildFindings(
           numbers: [
             periodLine('Best proven period:', G),
             periodLine('Latest evaluated period:', L),
+            `Chance that this period is just bad luck versus the campaign's own history: ${fmtChance(pL)}`,
             ...evid.map((tr) => `${tr.clusterStart}: ${tr.changes.join(' · ')} → ${tr.reason}`),
             ...(fresh && v.freshClusters.length ? [`Newer changes (${v.freshClusters.map((c) => c.start).join(', ')}) are too fresh to judge — see the "hands off" item.`] : [])
           ],
@@ -1662,7 +1750,7 @@ function buildFindings(
 
     // ---------- NOW: chronic loser → pause (a fresh test is handled by the "hands off" item) ----
     const chronic = !v.valuePoor && v.all.cost >= 1500 && v.all.pno > 2 * t && !v.regimes.some((r) => r.days.length >= 5 && r.stats.pno <= t);
-    if (chronic && v.activeRecently && v.freshClusters.length === 0) {
+    if (chronic && v.activeRecently && v.freshClusters.length === 0 && !lacksEvidence(v.all.cost, v.aov, t)) {
       const rc = v.latest.n > 0 ? v.latest.cost / v.latest.n : v.all.cpd;
       out.push({
         id: id('now'), tier: 'now', campaign: v.campaign,
@@ -1789,21 +1877,62 @@ function buildFindings(
         : v.valuePoor
           ? `On ${v.decisionDate}: ${healthyCpc !== null ? `cost per conversion > ${(healthyCpc * 2.5).toFixed(0)} CZK (2.5× the healthy period) or conversions/day below 60 % of the healthy period` : 'cost per conversion more than 2.5× the pre-change level'} → go back to ${prior.length ? prior.join(', ') : 'the previous settings'}.`
           : `On ${v.decisionDate}: PNO over the 14 days > ${Math.round(stopA * 100)}% → go back to ${prior.length ? prior.join(', ') : 'the previous settings'}. If PNO is already > ${Math.round(stopB * 100)}% with a meaningful number of clicks before that date → roll back immediately.`;
+      // ---- live read of the pending change (what the data says so far) ----
+      const ss = since ? since.stats : null;
+      const nowMature = ss ? ss.n : 0;
+      const pS = since && !v.valuePoor ? permP(v.regimes.filter((r) => r.index < since.index).flatMap((r) => r.days), since.days, t, mulberry32(777 + since.index)) : null;
+      let status: FindingStatus;
+      if (!ss || nowMature < 4) {
+        status = { key: 'early', label: `Too early — ${nowMature} usable mature day(s); conversions are still arriving` };
+      } else if (v.valuePoor) {
+        const ref = beforeR && beforeR.stats.costPerConv !== null ? beforeR.stats.costPerConv : healthyCpc;
+        const cpcNow = ss.costPerConv;
+        if (ref !== null && cpcNow !== null && cpcNow > 2.5 * ref && (!beforeR || ss.convPd < 0.6 * beforeR.stats.convPd)) {
+          status = { key: 'stoploss', label: `Stop-loss hit — ${cpcNow.toFixed(1)} CZK per conversion vs ${ref.toFixed(1)} before` };
+        } else if (ref !== null && cpcNow !== null && cpcNow <= 1.5 * ref) {
+          status = { key: 'ontrack', label: `On track — ${cpcNow.toFixed(1)} CZK per conversion vs ${ref.toFixed(1)} before` };
+        } else status = { key: 'watch', label: 'Drifting — keep watching cost per conversion' };
+      } else {
+        const eo = expectedOrders(ss.cost, v.aov, t);
+        if (eo !== null && eo < MIN_EXPECTED_ORDERS) {
+          status = { key: 'early', label: `Too early — ${nowMature} mature days, about ${eo.toFixed(1)} of ${MIN_EXPECTED_ORDERS} orders needed for a reliable read (PNO so far ${fmtPno(ss.pno)}, noisy)` };
+        } else if (ss.pnoLo !== null && ss.pnoLo > t && ss.pno > stopB && pS !== null && pS <= P_ACT) {
+          status = { key: 'stoploss', label: `Stop-loss hit — PNO ${fmtPno(ss.pno)}${fmtPnoRange(ss)} over ${nowMature} mature days (limit ${Math.round(stopB * 100)}%); chance of bad luck ${fmtChance(pS)}` };
+        } else if (ss.pno > stopA) {
+          status = { key: 'worse', label: `Worse than target — PNO ${fmtPno(ss.pno)}${fmtPnoRange(ss)}, not conclusive (chance of bad luck ${fmtChance(pS)}); hold the budget and decide on ${v.decisionDate}` };
+        } else if (ss.pno <= t) {
+          status = { key: 'ontrack', label: `On track — PNO ${fmtPno(ss.pno)}${fmtPnoRange(ss)} over ${nowMature} mature days` };
+        } else status = { key: 'watch', label: `Slightly above target — PNO ${fmtPno(ss.pno)}${fmtPnoRange(ss)}; keep watching` };
+      }
       out.push({
         id: id('wait'), tier: 'wait', campaign: v.campaign,
         title: `${cn}: hands off until ${v.decisionDate}`,
-        plain: `Changed ${v.freshClusters.map((c) => c.start.slice(5)).join(', ')}: ${Array.from(new Set(v.freshClusters.flatMap((c) => c.changes))).slice(0, 5).join('; ')}. Conversions arrive with a lag and smart bidding needs 7–14 days to settle, so the result cannot be read yet.`,
+        plain: `Changed ${v.freshClusters.map((c) => c.start.slice(5)).join(', ')}: ${Array.from(new Set(v.freshClusters.flatMap((c) => c.changes))).slice(0, 5).join('; ')}. Conversions arrive with a lag and smart bidding needs 7–14 days to settle, so the result cannot be read with confidence yet.`,
         numbers: [
           since && since.stats.n > 0 ? `Mature days since the change: ${since.stats.n}, PNO ${fmtPno(since.stats.pno)} (noisy)` : 'No mature days since the last change yet.',
           `Latest days (not final): ${v.latest.n} day(s), cost ${fmtInt(v.latest.cost)}, value ${fmtInt(v.latest.value)}`,
           beforeTxt
         ],
-        doThis: restored !== undefined
-          ? `Apart from the budget step in the roll-back item, change nothing in this campaign until ${v.decisionDate}.`
-          : `Do not change anything else in this campaign until ${v.decisionDate}.`,
+        doThis: status.key === 'stoploss'
+          ? (chronic ? 'Pause the campaign now — the stop-loss has been hit.' : `Stop-loss hit: go back to ${prior.length ? prior.join(', ') : 'the previous settings'} now, do not wait for ${v.decisionDate}.`)
+          : restored !== undefined
+            ? `Apart from the budget step in the roll-back item, change nothing in this campaign until ${v.decisionDate}.`
+            : `Do not change anything else in this campaign until ${v.decisionDate}.`,
         rule: ruleTxt,
-        confidence: null, impact: v.win.cost
+        confidence: null, impact: v.win.cost, status
       });
+      if (status.key === 'stoploss' && ss && !out.some((f) => f.tier === 'now' && f.campaign === v.campaign)) {
+        const exc = Math.max(0, ss.cost - t * ss.value);
+        out.push({
+          id: id('now'), tier: 'now', campaign: v.campaign,
+          title: `${cn}: stop-loss hit — ${chronic ? 'pause it' : 'go back to the previous settings'}`,
+          plain: `Since the latest change the campaign ran ${nowMature} mature days at PNO ${fmtPno(ss.pno)}${fmtPnoRange(ss)} (ROAS ${fmtRoas(ss.roas)}) with enough orders to read it. That is above the stop-loss limit of ${Math.round(stopB * 100)}%.`,
+          numbers: [status.label, beforeTxt],
+          doThis: chronic ? 'Pause the campaign.' : `Go back to ${prior.length ? prior.join(', ') : 'the previous settings'}.`,
+          rule: `Re-check after 14 days. Relaunch the change only as a capped test with a written stop-loss.`,
+          confidence: nowMature >= 7 ? 'high' : 'medium', impact: exc, status
+        });
+      }
     }
   }
 
@@ -1909,8 +2038,8 @@ function buildFindings(
 // ============================================================================
 
 function findingsToCsv(findings: Finding[]): string {
-  const header = ['Tier', 'Campaign', 'Title', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
-  const rows = findings.map((f) => [f.tier, f.campaign ?? '', f.title, f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
+  const header = ['Tier', 'Campaign', 'Title', 'Status', 'Why', 'Evidence', 'Do this', 'Decision rule', 'Confidence', 'Impact CZK'];
+  const rows = findings.map((f) => [f.tier, f.campaign ?? '', f.title, f.status ? f.status.label : '', f.plain, f.numbers.join(' | '), f.doThis, f.rule, f.confidence ?? '', Math.round(f.impact)]);
   return [header, ...rows].map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
 }
 // ============================================================================
@@ -1990,10 +2119,16 @@ interface ExportSpec {
   need: 'required' | 'recommended';
   usedFor: string;
   where: string[];
-  columns: string[];
+  rows?: string[];
+  columns?: string[];
   optional?: string[];
+  check: string[];
   gotchas: string[];
+  tip?: string;
 }
+
+const REPORT_EDITOR_TIP =
+  'Save as → name it (e.g. "HA · Campaign x Day") so next time you only open it, change the date range and download. The schedule icon can e-mail you the CSV daily or weekly — after the first delivery check the date range in line 2 of the file.';
 
 const EXPORT_SPECS: ExportSpec[] = [
   {
@@ -2003,15 +2138,18 @@ const EXPORT_SPECS: ExportSpec[] = [
     need: 'required',
     usedFor: 'The timeline of every budget, bidding, target ROAS, AI Max, keyword, negative, asset and status change. Without it nothing can be linked to a cause.',
     where: [
-      'Google Ads → Campaigns (left menu) → Change history',
-      'Date range: the same 90 days as file 2 (up to 2 years are kept)',
-      'Filters: none — all campaigns, all users, all change types',
-      'Download icon (top right) → .csv'
+      'Left menu: Campaigns → Change history.',
+      'Date range: Custom — the same range as file 2 (history is kept for 2 years).',
+      'Leave every filter empty: all campaigns, all users, all change types.',
+      'Click the download icon and choose CSV.'
     ],
-    columns: ['Date & time', 'User', 'Campaign', 'Ad group', 'Changes'],
+    check: [
+      'Line 1: Change history report · line 2: the date range',
+      'Line 3: Date & time, User, Campaign, Ad group, Changes'
+    ],
     gotchas: [
-      'The Google Ads interface language must be English — the parser reads the English change wording ("Budget changed from … to …").',
-      'UTF-8 .csv and UTF-16 .csv/.tsv from Ads are both fine.'
+      'The Google Ads interface language must be English — the tool reads the English change wording ("Budget changed from … to …").',
+      'Google Ads shows only part of the detail for huge bulk edits; the tool treats them as one bulk change.'
     ]
   },
   {
@@ -2019,20 +2157,28 @@ const EXPORT_SPECS: ExportSpec[] = [
     n: 2,
     title: 'Campaign × Day performance',
     need: 'required',
-    usedFor: 'Daily cost, sales value, conversions and lost impression share per campaign. Everything (PNO, ROAS, before/after comparisons) is calculated from this file.',
+    usedFor: 'Daily cost, sales value, conversions and lost impression share per campaign. PNO, ROAS and every before/after comparison are calculated from this file.',
     where: [
-      'Google Ads → Campaigns → Insights & reports → Report editor → Custom → Table',
-      'Segments → Time → Day (one row per campaign per day)',
-      'Add the columns below; date range = last 90 days, ending yesterday',
-      'Filters: none. Include paused and removed campaigns',
-      'Download → .csv'
+      'Campaigns → Insights & reports → Report editor.',
+      'Choose Custom → Table.',
+      'Drag the Rows below from the right-hand panel into the Rows section, in this order.',
+      'Drag the Columns below into the Columns section.',
+      'Date range (top right): Custom — the same range as file 1.',
+      'Check that no filter is active (filter icon above the table). Paused and removed campaigns must be included.',
+      'Download icon → CSV.'
     ],
-    columns: ['Campaign', 'Campaign state', 'Campaign type', 'Day', 'Conversions', 'Conv. value', 'Clicks', 'Impr.', 'Cost', 'Search lost IS (rank)', 'Search lost IS (budget)', 'Search impr. share'],
+    rows: ['Campaign', 'Campaign state', 'Campaign type', 'Day'],
+    columns: ['Conversions', 'Conv. value', 'Clicks', 'Impr.', 'Cost', 'Search lost IS (rank)', 'Search lost IS (budget)', 'Search impr. share'],
     optional: ['Search lost top IS (rank / budget)', 'Search lost abs. top IS (rank / budget)', 'Search abs. top IS', 'Impr. (Abs. Top) %', 'Currency code'],
+    check: [
+      'Line 3: Campaign, Campaign state, Campaign type, Day, Conversions, Conv. value, Clicks, Impr., …',
+      'Row count ≈ number of campaigns × number of days (7 campaigns × 92 days = 587 rows)'
+    ],
     gotchas: [
-      'Do NOT add Budget to this report — Google Ads cannot combine Budget with the impression-share columns. Budget comes from file 3.',
-      'No filter: with a campaign or type filter the account-level view and most findings are wrong (the tool warns when it finds only one campaign).'
-    ]
+      'Do NOT add Budget — Google Ads cannot combine Budget with the impression-share columns. Budget comes from file 3.',
+      'A filter silently drops campaigns. The tool warns when it finds only one campaign.'
+    ],
+    tip: REPORT_EDITOR_TIP
   },
   {
     kind: 'campaigns',
@@ -2041,13 +2187,18 @@ const EXPORT_SPECS: ExportSpec[] = [
     need: 'required',
     usedFor: 'Current budget, bid strategy and target ROAS per campaign. Anchors the budget before the first logged change and cross-checks the change history.',
     where: [
-      'Google Ads → Campaigns → Campaigns table',
-      'Status filter: All (not only Enabled)',
-      'Columns → Modify columns → add the columns below',
-      'Download → .csv'
+      'Campaigns → Campaigns (the main campaign table).',
+      'Status filter: include paused campaigns, not only Enabled.',
+      'Columns icon → Modify columns: make sure the Columns below are switched on (other columns do no harm).',
+      'Download icon → Download → Excel CSV. Do not use XLSX, PDF or Google Sheets.'
     ],
-    columns: ['Campaign', 'Campaign status', 'Budget', 'Bid strategy type', 'Target ROAS', 'Campaign type'],
-    gotchas: ['One snapshot of today — no date segment, no Day.']
+    columns: ['Campaign status', 'Campaign', 'Budget', 'Bid strategy type', 'Target ROAS', 'Campaign type'],
+    check: [
+      'Line 1: Campaign report',
+      'Header contains Campaign status, Campaign, Budget, Target ROAS, Bid strategy type, Campaign type',
+      'A UTF-16 file with tabs is normal for "Excel CSV" — the tool reads it'
+    ],
+    gotchas: ['This is a snapshot of today\'s settings: the date range does not matter and there is no Day column.']
   },
   {
     kind: 'convAction',
@@ -2056,13 +2207,19 @@ const EXPORT_SPECS: ExportSpec[] = [
     need: 'recommended',
     usedFor: 'Separates real purchases from micro-conversions (calls, directions, store visits) that inflate conversion counts, and flags value-poor campaigns.',
     where: [
-      'Google Ads → Campaigns → Insights & reports → Report editor → Custom → Table',
-      'Segments → Time → Day, and Segments → Conversions → Conversion action',
-      'Columns below; same 90-day range as file 2; no filters',
-      'Download → .csv'
+      'Campaigns → Insights & reports → Report editor → Custom → Table.',
+      'Drag the Rows below into Rows (in this order) and the Columns below into Columns.',
+      'Date range: Custom — the same range as file 2. No filters.',
+      'Download icon → CSV.'
     ],
-    columns: ['Campaign', 'Conversion action', 'Day', 'Conversions', 'Conv. value'],
-    gotchas: ['Optional — without it the tool still works on value-based PNO / ROAS but cannot flag micro-conversion problems.']
+    rows: ['Campaign', 'Campaign state', 'Campaign type', 'Day', 'Conversion action'],
+    columns: ['Conversions', 'Conv. value'],
+    check: [
+      'Line 3: Campaign, Campaign state, Campaign type, Day, Conversion action, Conversions, Conv. value',
+      'At least one conversion action with "purchase" in its name'
+    ],
+    gotchas: ['Optional — without it the tool still works on value-based PNO / ROAS, but cannot separate purchases from micro-conversions.'],
+    tip: REPORT_EDITOR_TIP
   }
 ];
 
@@ -2138,10 +2295,22 @@ interface LoadedInfo {
   campaigns?: number;
 }
 
-function FileCard({ spec, info, open, onToggle }: { spec: ExportSpec; info: LoadedInfo | null; open: boolean; onToggle: () => void }) {
+function ChipRow({ label, items, strong }: { label: string; items: string[]; strong?: boolean }) {
+  return (
+    <div style={{ marginBottom: 8 }}>
+      <div style={{ ...labelStyle, marginBottom: 4 }}>{label}</div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+        {items.map((c) => <Chip key={c} color={strong ? COLORS.textPrimary : COLORS.textMuted} dim={strong ? COLORS.borderLight : COLORS.border}>{c}</Chip>)}
+      </div>
+    </div>
+  );
+}
+
+function FileCard({ spec, info, open, onToggle, range }: { spec: ExportSpec; info: LoadedInfo | null; open: boolean; onToggle: () => void; range: string }) {
   const badgeColor = spec.need === 'required' ? COLORS.coral : COLORS.amber;
   const blocking = info !== null && info.rows === 0;
   const borderColor = info === null ? COLORS.border : blocking ? COLORS.coralDim : COLORS.tealDim;
+  const usesRange = spec.kind !== 'campaigns';
   return (
     <div style={{ ...panel, borderColor, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.65 }}>
       <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
@@ -2174,24 +2343,31 @@ function FileCard({ spec, info, open, onToggle }: { spec: ExportSpec; info: Load
 
       {open && (
         <div>
-          <div style={{ ...labelStyle, marginBottom: 4 }}>Where / how</div>
+          <div style={{ ...labelStyle, marginBottom: 4 }}>Steps in Google Ads</div>
           <ol style={{ margin: '0 0 10px 18px', padding: 0 }}>
             {spec.where.map((w, i) => <li key={i}>{w}</li>)}
           </ol>
-          <div style={{ ...labelStyle, marginBottom: 4 }}>Columns</div>
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-            {spec.columns.map((c) => <Chip key={c} color={COLORS.textPrimary} dim={COLORS.borderLight}>{c}</Chip>)}
-          </div>
-          {spec.optional && (
-            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
-              <span style={{ color: COLORS.textMuted }}>optional:</span>
-              {spec.optional.map((c) => <Chip key={c} color={COLORS.textMuted} dim={COLORS.border}>{c}</Chip>)}
+          {usesRange && (
+            <div style={{ marginBottom: 10, color: COLORS.textPrimary }}>
+              Date range to use today: <span style={{ color: COLORS.amber }}>{range}</span>
             </div>
           )}
+          {spec.rows && <ChipRow label="Rows (in this order)" items={spec.rows} strong />}
+          {spec.columns && <ChipRow label={spec.rows ? 'Columns' : 'Columns that must be present'} items={spec.columns} strong />}
+          {spec.optional && <ChipRow label="Optional columns" items={spec.optional} />}
+          <div style={{ ...labelStyle, margin: '10px 0 4px' }}>Check the file before you upload it</div>
+          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+            {spec.check.map((g, i) => <li key={i} style={{ color: COLORS.teal }}>{g}</li>)}
+          </ul>
           <div style={{ ...labelStyle, margin: '10px 0 4px' }}>Watch out</div>
           <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
             {spec.gotchas.map((g, i) => <li key={i} style={{ color: COLORS.amber }}>{g}</li>)}
           </ul>
+          {spec.tip && (
+            <div style={{ marginTop: 10, padding: 10, backgroundColor: COLORS.bgPanelRaised, borderRadius: 3 }}>
+              <span style={{ ...labelStyle, marginRight: 8 }}>Tip</span>{spec.tip}
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -2202,6 +2378,14 @@ function FileCard({ spec, info, open, onToggle }: { spec: ExportSpec; info: Load
 // Action plan
 // ----------------------------------------------------------------------------
 
+const STATUS_COLOR: Record<StatusKey, string> = {
+  early: COLORS.blue,
+  ontrack: COLORS.green,
+  watch: COLORS.amber,
+  worse: COLORS.amber,
+  stoploss: COLORS.coral
+};
+
 function FindingCard({ f }: { f: Finding }) {
   const meta = TIER_META[f.tier];
   return (
@@ -2211,6 +2395,11 @@ function FindingCard({ f }: { f: Finding }) {
         {confChip(f.confidence)}
         {f.impact >= 500 && f.tier !== 'wait' && <Chip color={COLORS.textSecondary} dim={COLORS.border}>≈ {fmtInt(f.impact)} CZK</Chip>}
       </div>
+      {f.status && (
+        <div style={{ marginBottom: 10 }}>
+          <Chip color={STATUS_COLOR[f.status.key]}>{f.status.label}</Chip>
+        </div>
+      )}
       <div style={{ marginBottom: 10 }}>{f.plain}</div>
       {f.numbers.length > 0 && (
         <ul style={{ margin: '0 0 10px 18px', padding: 0, color: COLORS.textMuted, fontSize: 12 }}>
@@ -2597,6 +2786,21 @@ function LedgerView({ A }: { A: Analysis }) {
 
 type TabKey = 'plan' | 'score' | 'regimes' | 'ledger';
 
+function suggestedRange(): string {
+  const to = new Date();
+  to.setDate(to.getDate() - 1);
+  const from = new Date(to);
+  from.setDate(from.getDate() - 89);
+  const f = (d: Date) => d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
+  return `${f(from)} – ${f(to)} (90 days, ending yesterday)`;
+}
+
+const HELP_LINKS: { label: string; href: string }[] = [
+  { label: 'Report Editor', href: 'https://support.google.com/google-ads/answer/7489070' },
+  { label: 'Change history', href: 'https://support.google.com/google-ads/answer/19888' },
+  { label: 'Download, save & schedule reports', href: 'https://support.google.com/google-ads/answer/2404176' }
+];
+
 function toInfo<T>(name: string, p: Parsed<T>, campaigns?: number): LoadedInfo {
   return { name, rows: p.rows.length, minDay: p.minDay, maxDay: p.maxDay, skipped: p.skipped, notes: p.notes, campaigns };
 }
@@ -2609,12 +2813,16 @@ export default function HistoryAuditorPage() {
   const [names, setNames] = useState<Partial<Record<FileKind, string>>>({});
   const [rejected, setRejected] = useState<string[]>([]);
   const [dragging, setDragging] = useState(false);
-  const [open, setOpen] = useState<Record<FileKind, boolean>>({ ledger: true, perf: true, campaigns: true, convAction: false });
+  const [open, setOpen] = useState<Partial<Record<FileKind, boolean>>>({});
   const [tab, setTab] = useState<TabKey>('plan');
   const [targetPct, setTargetPct] = useState('30');
   const [lag, setLag] = useState('3');
   const [windowDays, setWindowDays] = useState('28');
   const inputRef = useRef<HTMLInputElement>(null);
+  const [range, setRange] = useState('the last 90 days, ending yesterday');
+  useEffect(() => {
+    setRange(suggestedRange());
+  }, []);
 
   const ingest = useCallback(async (files: File[]) => {
     const rej: string[] = [];
@@ -2694,6 +2902,36 @@ export default function HistoryAuditorPage() {
     { key: 'ledger', label: 'Change ledger' }
   ];
 
+  const isOpen = (k: FileKind): boolean => open[k] ?? !A;
+  const exportsBlock = (
+    <>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 14, marginBottom: 32, alignItems: 'start' }}>
+          {EXPORT_SPECS.map((s) => (
+            <FileCard
+              key={s.kind}
+              spec={s}
+              info={infoFor(s.kind)}
+              open={isOpen(s.kind)}
+              onToggle={() => setOpen((prev) => ({ ...prev, [s.kind]: !isOpen(s.kind) }))}
+              range={range}
+            />
+          ))}
+        </div>
+
+        <div style={{ ...panel, marginBottom: 32, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
+          <div style={{ ...labelStyle, marginBottom: 6 }}>Applies to every export</div>
+          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+            <li>Google Ads interface language: English (the change history is parsed from English wording).</li>
+            <li>Files 1, 2 and 4 cover the same date range — today that is <span style={{ color: COLORS.amber }}>{range}</span>. A longer range gives more periods to compare.</li>
+            <li>No campaign, status or type filters. A filtered export silently drops campaigns.</li>
+            <li>Always download CSV (in tables it is called "Excel CSV"). XLSX, PDF and Google Sheets are not read.</li>
+            <li>Order of work: export the 4 files (about 5 minutes) → drop them all at once → read the Action plan. File names do not matter, the tool recognises files by their header row.</li>
+            <li>Currency and number formats are detected automatically; figures stay in the account's own currency.</li>
+          </ul>
+        </div>
+    </>
+  );
+
   return (
     <div style={{ minHeight: '100vh', backgroundColor: COLORS.bg, color: COLORS.textPrimary, padding: '48px 32px' }}>
       <div style={{ maxWidth: 1280, margin: '0 auto' }}>
@@ -2761,9 +2999,9 @@ export default function HistoryAuditorPage() {
             Drop all Google Ads exports here
           </div>
           <div style={{ fontFamily: FONT_MONO, fontSize: 13, color: COLORS.textSecondary, lineHeight: 1.7 }}>
-            Select the files together — each one is recognised by its columns. Files 1–3 are required, file 4 is recommended.
+            Three steps: export the files as described below, drop them all here at once, read the Action plan.
             <br />
-            or click to browse
+            Each file is recognised by its columns. Files 1–3 are required, file 4 is recommended. Or click to browse.
           </div>
         </div>
 
@@ -2789,27 +3027,7 @@ export default function HistoryAuditorPage() {
           </div>
         )}
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(380px, 1fr))', gap: 14, marginBottom: 32, alignItems: 'start' }}>
-          {EXPORT_SPECS.map((s) => (
-            <FileCard
-              key={s.kind}
-              spec={s}
-              info={infoFor(s.kind)}
-              open={open[s.kind]}
-              onToggle={() => setOpen((prev) => ({ ...prev, [s.kind]: !prev[s.kind] }))}
-            />
-          ))}
-        </div>
-
-        <div style={{ ...panel, marginBottom: 32, fontFamily: FONT_MONO, fontSize: 12, color: COLORS.textSecondary, lineHeight: 1.7 }}>
-          <div style={{ ...labelStyle, marginBottom: 6 }}>Applies to every export</div>
-          <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
-            <li>Google Ads interface language: English (the change history is parsed from English wording).</li>
-            <li>Files 1, 2 and 4 cover the same date range — ideally the last 90 days ending yesterday. A longer range gives more periods to compare.</li>
-            <li>No campaign, status or type filters. A filtered export silently drops campaigns.</li>
-            <li>Currency and number formats are detected automatically; the figures are used in the account's own currency.</li>
-          </ul>
-        </div>
+        {!A && exportsBlock}
 
         {A && (
           <>
@@ -2851,14 +3069,23 @@ export default function HistoryAuditorPage() {
               against the break-even {(1 / target).toFixed(2)}. Short periods (&lt; 5 days) cap the confidence at low or medium. This is observational evidence —
               seasonality, promotions and stock are not in the data.
             </div>
+
+            <div style={{ marginTop: 40, marginBottom: 14, fontFamily: FONT_DISPLAY, fontSize: 24, color: COLORS.textPrimary }}>
+              Loaded files &amp; export instructions
+            </div>
+            {exportsBlock}
           </>
         )}
 
-        {!A && !anyLoaded && (
-          <div style={{ fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7 }}>
-            Export paths: Google Ads Help — Change history (support.google.com/google-ads/answer/7489070) · Report Editor (support.google.com/adwords/answer/19888).
-          </div>
-        )}
+        <div style={{ marginTop: 24, fontFamily: FONT_MONO, fontSize: 11, color: COLORS.textMuted, lineHeight: 1.7 }}>
+          Google Ads Help:{' '}
+          {HELP_LINKS.map((l, i) => (
+            <span key={l.href}>
+              {i > 0 ? ' · ' : ''}
+              <a href={l.href} target="_blank" rel="noreferrer" style={{ color: COLORS.textSecondary }}>{l.label}</a>
+            </span>
+          ))}
+        </div>
       </div>
     </div>
   );
